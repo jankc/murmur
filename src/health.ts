@@ -90,6 +90,10 @@ export async function runChecks(cfg: Config): Promise<Check[]> {
 
   if (cfg.diarize) {
     add("HF_TOKEN (diarization)", !!cfg.hfToken, cfg.hfToken ? "set" : "empty — diarization will be skipped", "warn");
+    // asr.py swallows a diarization failure into a plain transcript (by design), so a broken
+    // venv import — the only way it fails outside the model call — would otherwise stay hidden.
+    const err = await pythonImportError(cfg.pythonBin, "torch, pyannote.audio, scipy.io.wavfile", cfg.childPath);
+    add("diarization imports", err === null, err ?? "torch + pyannote.audio + scipy load", "warn");
   }
 
   const tn = Bun.which("terminal-notifier", { PATH: cfg.childPath });
@@ -157,5 +161,16 @@ async function tccAllowed(db: string, service: string, binPath: string): Promise
     return out !== "" && Number(out) >= 2; // empty = no row, 0 = denied, 2 = allowed
   } catch {
     return null;
+  }
+}
+
+/** null if `python -c "import <mods>"` succeeds, else the last stderr line. */
+async function pythonImportError(python: string, mods: string, childPath: string): Promise<string | null> {
+  try {
+    const p = Bun.spawn([python, "-c", `import ${mods}`], { env: { ...process.env, PATH: childPath }, stdin: "ignore", stdout: "ignore", stderr: "pipe" });
+    const [code, stderr] = await Promise.all([p.exited, new Response(p.stderr).text()]);
+    return code === 0 ? null : (stderr.trim().split("\n").pop() ?? `exit ${code}`);
+  } catch (e) {
+    return String(e);
   }
 }
