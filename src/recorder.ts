@@ -67,6 +67,9 @@ type FinalizeResult =
 
 export class MeetingRecorder implements Recorder {
   constructor(private cfg: Config) {}
+  // Finalize can take minutes (aec.py on a 2 h capture) while the daemon sweeps every 10 s;
+  // without this guard each sweep spawned another aec.py on the same recording (37× → OOM).
+  private finalizing: Promise<string | null> | null = null;
 
   isRecording(): boolean {
     const st = this.readState();
@@ -185,6 +188,12 @@ export class MeetingRecorder implements Recorder {
    *  recording is genuinely live; auto-stops one that exceeded MAX_DURATION; recovers a
    *  crashed recording (all capture pids dead) by finalizing whatever was captured. */
   async finalizeOrphans(): Promise<string | null> {
+    if (this.finalizing) return this.finalizing;
+    this.finalizing = this.finalizeOrphansOnce().finally(() => (this.finalizing = null));
+    return this.finalizing;
+  }
+
+  private async finalizeOrphansOnce(): Promise<string | null> {
     const st = this.readState();
     if (st) {
       if (st.parts.some((p) => alive(p.pid))) {
