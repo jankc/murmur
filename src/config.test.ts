@@ -96,7 +96,7 @@ silence_db = -40
     try {
       const cfg = loadConfig(dir);
       expect(cfg.asrModel).toBe("mlx-community/whisper-large-v3-turbo");
-      expect(cfg.summaryProvider).toBe("ollama");
+      expect(cfg.summaryProvider).toBe("omlx");
       expect(cfg.ollamaHost).toBe("http://localhost:11434");
       expect(cfg.omlxBaseUrl).toBe("http://localhost:8000/v1");
       expect(cfg.omlxApiKey).toBe("");
@@ -108,17 +108,17 @@ silence_db = -40
     }
   });
 
-  test("[summary] provider/omlx keys map onto Config (unknown provider falls back to ollama)", () => {
+  test("[summary] provider/omlx keys map onto Config (unknown provider falls back to omlx)", () => {
     const dir = tmpRepo({
-      "murmur.toml": `meetings_base = "/p"\n[summary]\nmodel = "m"\nprovider = "omlx"\nomlx_base_url = "http://box:9000/v1"\nomlx_api_key = "sekret"\n`,
+      "murmur.toml": `meetings_base = "/p"\n[summary]\nmodel = "m"\nprovider = "ollama"\nomlx_base_url = "http://box:9000/v1"\nomlx_api_key = "sekret"\n`,
     });
     try {
       const cfg = loadConfig(dir);
-      expect(cfg.summaryProvider).toBe("omlx");
+      expect(cfg.summaryProvider).toBe("ollama");
       expect(cfg.omlxBaseUrl).toBe("http://box:9000/v1");
       expect(cfg.omlxApiKey).toBe("sekret");
       process.env.SUMMARY_PROVIDER = "nonsense";
-      expect(loadConfig(dir).summaryProvider).toBe("ollama"); // guarded like record backend
+      expect(loadConfig(dir).summaryProvider).toBe("omlx"); // guarded like record backend
     } finally {
       delete process.env.SUMMARY_PROVIDER;
       rmSync(dir, { recursive: true, force: true });
@@ -142,7 +142,7 @@ describe("no config file", () => {
     const dir = mkdtempSync(join(tmpdir(), "murmur-none-"));
     try {
       const cfg = loadConfig(dir);
-      expect(cfg.modelSummary).toBe("gemma4:26b-mlx"); // the built-in default
+      expect(cfg.modelSummary).toBe("unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"); // the built-in default
       expect(cfg.recordBackend).toBe("ffmpeg");
       expect(cfg.port).toBe(7461);
     } finally {

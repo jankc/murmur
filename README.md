@@ -1,6 +1,6 @@
 # murmur
 
-Local meeting recorder, transcriber, and summarizer for macOS. Captures system audio **and** your mic (recommended backend: [`ownscribe`](#recording-backends) — a ScreenCaptureKit tap on the default output, so it never reroutes audio or disables the volume keys), transcribes with `mlx-whisper` (+ optional `pyannote` speaker diarization), and summarizes with a local LLM via `ollama` (or an oMLX server — `[summary].provider = "omlx"`). Everything runs locally — no cloud, no third parties.
+Local meeting recorder, transcriber, and summarizer for macOS. Captures system audio **and** your mic (recommended backend: [`ownscribe`](#recording-backends) — a ScreenCaptureKit tap on the default output, so it never reroutes audio or disables the volume keys), transcribes with `mlx-whisper` (+ optional `pyannote` speaker diarization), and summarizes with a local LLM via an oMLX server (or `ollama` — `[summary].provider = "ollama"`). Everything runs locally — no cloud, no third parties.
 
 One stack: a single [Bun](https://bun.sh)/TypeScript codebase in `src/` provides both the **`murmur` CLI** (manual control) and a long-lived **daemon** (automatic, GPU-pause-aware processing). They share the same modules, so every step has one implementation.
 
@@ -19,13 +19,12 @@ record (system + mic) ─▶ .partial/<base>/ ─(complete, →FLAC)─▶ inbox
 > To uninstall: `bash scripts/uninstall.sh` removes the daemon and the `murmur` CLI symlink; it leaves `murmur.toml`, your recordings (each a self-contained folder with its transcript + summary), the ASR venv, and the `ownscribe-audio` binary in place.
 
 ```sh
-brew install ffmpeg ollama uv terminal-notifier    # terminal-notifier optional (notifications)
+brew install ffmpeg uv terminal-notifier    # terminal-notifier optional (notifications)
 # Bun — via mise, or: curl -fsSL https://bun.sh/install | bash
 # uv  — via mise/brew (above), or: curl -fsSL https://astral.sh/uv/install.sh | sh   (drives the ASR venv)
-ollama pull gemma3:12b                              # any Ollama chat model; set it as [summary].model
 ```
-> The `*-mlx` tags in `murmur.toml.example` (e.g. `gemma4:26b-mlx`) are **custom local MLX builds**, not on the Ollama registry — create them with `ollama create`, or just use any standard pullable model.
-`ffmpeg`, `ollama` + a pulled model, `bun`, and `uv` are required; `terminal-notifier` is optional. Building the `ownscribe` recording helper (below) also needs the **Xcode Command Line Tools** (`xcode-select --install`).
+> Summaries need a running **oMLX** server (OpenAI-compatible, default `http://localhost:8000/v1`) with an MLX model available — the default is `unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit`. Or use Ollama: `brew install ollama`, pull any chat model, and set `[summary].provider = "ollama"`.
+`ffmpeg`, oMLX (or Ollama) + a model, `bun`, and `uv` are required; `terminal-notifier` is optional. Building the `ownscribe` recording helper (below) also needs the **Xcode Command Line Tools** (`xcode-select --install`).
 
 The ASR engine (transcription + optional diarization) runs in one Python venv with both
 `mlx-whisper` and `pyannote.audio` 4 — `asr/asr.py` calls them directly:
@@ -54,9 +53,9 @@ Set up audio capture (see [Recording backends](#recording-backends) for the trad
 meetings_base = "~/Recordings/Meetings"
 
 [summary]
-model = "gemma3:12b"        # any Ollama chat model (the *-mlx tags are custom local builds)
-# provider = "omlx"         # summarize via an oMLX server instead of Ollama (OpenAI-compatible
-# omlx_api_key = "..."      # endpoint; model becomes an MLX/HF id, base URL + key in the example)
+model = "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"   # an MLX/HF id served by oMLX
+# omlx_api_key = "..."      # if the oMLX server requires auth (base URL in the example)
+# provider = "ollama"       # summarize via Ollama instead; model = any pulled chat model
 
 [asr]
 diarize = true              # speaker labels (see Diarization below)

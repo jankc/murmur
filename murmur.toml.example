@@ -17,11 +17,9 @@ meetings_base = "~/Recordings/Meetings"
 # process_timeout_seconds = 7200   # per-stage wall-clock backstop (kills a wedged ASR/ollama job)
 
 [summary]
-# provider = "ollama"              # ollama | omlx — which local LLM server does the summarizing
-model = "gemma3:12b"               # ollama: any chat model. NOTE: *-mlx tags (e.g. gemma4:26b-mlx)
-                                   # are custom LOCAL MLX builds, not pullable — `ollama create` them.
-                                   # omlx: an MLX model id, e.g. "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"
-                                   # (oMLX resolves the HF id to its discovered local model).
+# provider = "omlx"                # omlx | ollama — which local LLM server does the summarizing
+model = "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"   # omlx: an MLX/HF model id (oMLX resolves it
+                                   # to its discovered local model). ollama: any pulled chat model.
 # ollama_host = "http://localhost:11434"   # set if ollama is remote or on a non-default port
 # omlx_base_url = "http://localhost:8000/v1"   # oMLX's OpenAI-compatible base URL (incl. /v1)
 # omlx_api_key = ""                # if the oMLX server requires auth — or export OMLX_API_KEY in

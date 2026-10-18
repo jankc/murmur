@@ -111,7 +111,7 @@ function pickBackend(v: string): Config["recordBackend"] {
 }
 
 function pickProvider(v: string): Config["summaryProvider"] {
-  return v === "omlx" ? v : "ollama";
+  return v === "ollama" ? v : "omlx";
 }
 
 type RawEnv = Partial<Record<(typeof KEYS)[number], string>>;
@@ -222,11 +222,11 @@ export function loadConfig(repoDir: string = REPO_DIR): Config {
     diarize: truthy(pick("DIARIZE", "0")),
     numSpeakers: num("DIARIZE_NUM_SPEAKERS", 0),
     hfToken: pick("HF_TOKEN", ""),
-    summaryProvider: pickProvider(pick("SUMMARY_PROVIDER", "ollama")),
+    summaryProvider: pickProvider(pick("SUMMARY_PROVIDER", "omlx")),
     ollamaHost: pick("OLLAMA_HOST", "http://localhost:11434"),
     omlxBaseUrl: pick("OMLX_BASE_URL", "http://localhost:8000/v1"),
     omlxApiKey: pick("OMLX_API_KEY", ""),
-    modelSummary: pick("MODEL_SUMMARY", "gemma4:26b-mlx"),
+    modelSummary: pick("MODEL_SUMMARY", "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"),
     promptsDir: pick("PROMPTS_DIR", join(repoDir, "prompts")),
     vaultRoot: pick("OBSIDIAN_VAULT", ""),
     vaultFolder: pick("VAULT_FOLDER", "Murmur"),
