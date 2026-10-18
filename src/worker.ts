@@ -149,7 +149,7 @@ export class Worker {
       } else {
         const stage = (await readCurrent(this.cfg))?.stage ?? "process";
         const code = err instanceof EngineError ? err.exitCode : 1;
-        if (err instanceof EngineError && err.detail) log.error("worker", `${job.basename} stderr: ${err.detail}`);
+        log.error("worker", `${job.basename}: ${String(err)}${err instanceof EngineError && err.detail ? `\nstderr: ${err.detail}` : ""}`);
         await logFailure(this.cfg, job.basename, stage, code, job.wavPath);
         // Move out of inbox/ so a poison recording doesn't get re-enqueued every restart.
         await move(this.cfg, job.basename, "failed");

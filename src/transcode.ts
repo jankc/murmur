@@ -13,13 +13,18 @@ export async function transcodeToFlac16k(cfg: Config, input: string, out: string
     log.warn("transcode", `no audio to transcode: ${input}`);
     return false;
   }
+  return ffmpeg(cfg, ["-i", input, "-ac", "1", "-ar", "16000", "-c:a", "flac", out], input);
+}
+
+/** Run `ffmpeg -y <args>`; false (and logs, naming `what`) on a non-zero exit. Never throws. */
+export async function ffmpeg(cfg: Config, args: string[], what: string): Promise<boolean> {
   const proc = Bun.spawn(
-    ["ffmpeg", "-hide_banner", "-nostats", "-y", "-i", input, "-ac", "1", "-ar", "16000", "-c:a", "flac", out],
+    ["ffmpeg", "-hide_banner", "-nostats", "-y", ...args],
     { env: { ...process.env, PATH: cfg.childPath }, stdin: "ignore", stdout: "ignore", stderr: "pipe" },
   );
   const code = await proc.exited;
   if (code !== 0) {
-    log.error("transcode", `ffmpeg failed (${code}) for ${input}: ${(await new Response(proc.stderr).text()).slice(-400)}`);
+    log.error("transcode", `ffmpeg failed (${code}) for ${what}: ${(await new Response(proc.stderr).text()).slice(-400)}`);
     return false;
   }
   return true;

@@ -28,7 +28,7 @@ import { ARTIFACTS, CANONICAL_AUDIO_EXT, recordingFolder } from "./paths.ts";
 import { notify } from "./notify.ts";
 import { sleep } from "./util.ts";
 import { log } from "./log.ts";
-import { transcodeToFlac16k } from "./transcode.ts";
+import { ffmpeg, transcodeToFlac16k } from "./transcode.ts";
 import { stampFromDate } from "./stamp.ts";
 
 export interface Recorder {
@@ -220,7 +220,13 @@ export class MeetingRecorder implements Recorder {
    *  raw capture for the caller to retry. */
   private async finalizeState(st: RecordingState): Promise<FinalizeResult> {
     const capture = st.parts[0]?.file;
-    if (!capture || !existsSync(capture) || statSync(capture).size === 0) {
+    if (st.backend === "ownscribe" && capture && !nonEmpty(capture)) await this.recoverTracks(st, capture);
+    if (!capture || !nonEmpty(capture)) {
+      // Recovery failed but the tracks are there: they're the only copy — keep them, retry.
+      if (st.backend === "ownscribe" && capture && TMP_TRACKS.some((t) => nonEmpty(`${capture}.${t}.tmp.wav`))) {
+        log.error("recorder", `${st.base}: track recovery failed — kept ${capture}.*.tmp.wav for retry`);
+        return { status: "failed" };
+      }
       log.warn("recorder", `${st.base}: no audio captured`);
       this.cleanupTemps(st);
       return { status: "empty" };
@@ -257,6 +263,29 @@ export class MeetingRecorder implements Recorder {
     return { status: "moved", path: join(dest, CANONICAL_RECORDING) };
   }
 
+  /** ownscribe died before its merge (SIGKILL, crash): the audio exists only in its per-track
+   *  .tmp.wav files, whose WAV headers were never finalized. Rebuild what a clean stop leaves —
+   *  24 kHz mono float .sys.wav/.mic.wav (aec.py's input contract; the live mic track is 48 kHz)
+   *  plus a plain mix as the capture (the fallback when aec fails). Never throws; on failure the
+   *  capture stays absent and the caller keeps the tracks for a retry. */
+  private async recoverTracks(st: RecordingState, capture: string): Promise<void> {
+    const tracks = TMP_TRACKS.filter((t) => nonEmpty(`${capture}.${t}.tmp.wav`));
+    if (tracks.length === 0) return;
+    log.warn("recorder", `${st.base}: capture died before merging — recovering ${tracks.join("+")} track(s)`);
+    for (const t of tracks) {
+      const src = `${capture}.${t}.tmp.wav`;
+      // -ignore_length: the header's data size is stale — read to EOF.
+      if (!(await ffmpeg(this.cfg, ["-ignore_length", "1", "-i", src, "-ac", "1", "-ar", "24000", "-c:a", "pcm_f32le", `${capture}.${t}.wav`], src))) return;
+    }
+    const inputs = tracks.flatMap((t) => ["-i", `${capture}.${t}.wav`]);
+    const mix = tracks.length > 1 ? ["-filter_complex", `amix=inputs=${tracks.length}`] : [];
+    if (await ffmpeg(this.cfg, [...inputs, ...mix, "-c:a", "pcm_f32le", capture], capture)) {
+      log.info("recorder", `${st.base}: recovered capture from ${tracks.join("+")} track(s)`);
+    } else {
+      rmSync(capture, { force: true }); // never let a half-written mix pass as the capture
+    }
+  }
+
   /** ownscribe only: if --keep-tracks produced separate sys/mic tracks, run asr/aec.py to
    *  cancel system-audio echo out of the mic before transcoding. Returns the file to transcode
    *  — the aec output on success, otherwise the original (gated) merge. Never throws: an aec
@@ -265,7 +294,6 @@ export class MeetingRecorder implements Recorder {
     const sys = `${capture}.sys.wav`;
     const mic = `${capture}.mic.wav`;
     const aec = `${capture}.aec.wav`;
-    const nonEmpty = (f: string) => existsSync(f) && statSync(f).size > 0;
     if (!nonEmpty(sys) || !nonEmpty(mic)) return capture;
     try {
       const script = join(this.cfg.repoDir, "asr", "aec.py");
@@ -368,6 +396,13 @@ export class MeetingRecorder implements Recorder {
   private clearState(): void {
     rmSync(this.cfg.paths.recordingState, { force: true });
   }
+}
+
+// ownscribe-audio's live per-track files are <capture>.{sys,mic}.tmp.wav.
+const TMP_TRACKS = ["sys", "mic"] as const;
+
+function nonEmpty(f: string): boolean {
+  return existsSync(f) && statSync(f).size > 0;
 }
 
 function alive(pid: number): boolean {
