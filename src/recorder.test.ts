@@ -47,3 +47,18 @@ test("ownscribe killed before merging: recovers the recording from its .tmp.wav 
   expect(readdirSync(cfg.paths.partialDir)).toEqual([]); // tracks consumed only after success
   expect(existsSync(cfg.paths.recordingState)).toBe(false);
 });
+
+test("orphan sweep leaves a recording alone while a live stop() is finalizing it", async () => {
+  const name = "meeting-2026-10-16_14-01-27";
+  const capture = join(cfg.paths.partialDir, `${name}.oa.wav`);
+  staleTrack(`${capture}.mic.tmp.wav`, 48000);
+  const state = { backend: "ownscribe", base: name, startedAt: Date.now(), parts: [{ pid: 2 ** 22 + 1, file: capture }] };
+  writeFileSync(cfg.paths.recordingState, JSON.stringify({ ...state, stoppingPid: process.pid }));
+
+  expect(await new MeetingRecorder(cfg).finalizeOrphans()).toBeNull();
+  expect(existsSync(`${capture}.mic.tmp.wav`)).toBe(true);
+
+  // The stopper died mid-finalize → the sweep takes over.
+  writeFileSync(cfg.paths.recordingState, JSON.stringify({ ...state, stoppingPid: 2 ** 22 + 1 }));
+  expect(await new MeetingRecorder(cfg).finalizeOrphans()).toBe(join(cfg.paths.inboxDir, name, "recording.flac"));
+});

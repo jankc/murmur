@@ -54,6 +54,9 @@ interface RecordingState {
   // The raw capture in .partial/ is always parts[0].file (ffmpeg: <base>.wav PCM; ownscribe:
   // <base>.oa.wav 24 kHz float). Finalize transcodes it to inbox/<base>.flac.
   parts: RecordingPart[];
+  // Set by stop() while it finalizes: the daemon's orphan sweep sees the capture pids dead and
+  // would otherwise finalize the same recording concurrently (two aec.py runs, a losing ffmpeg).
+  stoppingPid?: number;
 }
 
 // Outcome of finalizing a capture. "failed" means audio WAS captured but encode/rename failed:
@@ -148,6 +151,8 @@ export class MeetingRecorder implements Recorder {
       await this.finalizeOrphans(); // rescue a partial whose capture already exited
       return { ok: false, message: "not recording" };
     }
+    if (st.stoppingPid && alive(st.stoppingPid)) return { ok: false, message: "already stopping" };
+    this.writeState({ ...st, stoppingPid: process.pid });
     // SIGINT lets ffmpeg finalize its WAV; ownscribe-audio merges its two tracks on SIGINT,
     // which can take a few seconds — so wait generously (we break the instant it exits; only
     // a truly hung process hits the cap).
@@ -157,10 +162,17 @@ export class MeetingRecorder implements Recorder {
     for (let i = 0; i < 600 && st.parts.some((p) => alive(p.pid)); i++) await sleep(100); // ~60s cap
     for (const p of st.parts) if (alive(p.pid)) { try { process.kill(p.pid, "SIGKILL"); } catch {} }
 
-    const result = await this.finalizeState(st);
+    let result: FinalizeResult;
+    try {
+      result = await this.finalizeState(st);
+    } catch (err) {
+      this.writeState(st); // release the claim so the sweep can retry
+      throw err;
+    }
     // Keep recording.json on a recoverable failure so the daemon's 10s orphan sweep retries
     // finalize (the capture pids are already dead, so isRecording() stays false meanwhile).
     if (result.status !== "failed") this.clearState();
+    else this.writeState(st); // drop stoppingPid — the retry belongs to the sweep
     notify(this.cfg, "Meeting recording stopped");
     log.info("recorder", `stopped recording [${st.backend}]`);
 
@@ -205,6 +217,7 @@ export class MeetingRecorder implements Recorder {
         }
         return null; // in progress
       }
+      if (st.stoppingPid && alive(st.stoppingPid)) return null; // a stop() is finalizing it
       log.info("recorder", `recovering interrupted recording ${st.base}`);
       const result = await this.finalizeState(st);
       if (result.status !== "failed") this.clearState(); // keep state to retry a failed finalize
