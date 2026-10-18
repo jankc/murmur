@@ -226,7 +226,7 @@ export function loadConfig(repoDir: string = REPO_DIR): Config {
     ollamaHost: pick("OLLAMA_HOST", "http://localhost:11434"),
     omlxBaseUrl: pick("OMLX_BASE_URL", "http://localhost:8000/v1"),
     omlxApiKey: pick("OMLX_API_KEY", ""),
-    modelSummary: pick("MODEL_SUMMARY", "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"),
+    modelSummary: pick("MODEL_SUMMARY", "mlx-community/Qwen3.8-27B-4bit"),
     promptsDir: pick("PROMPTS_DIR", join(repoDir, "prompts")),
     vaultRoot: pick("OBSIDIAN_VAULT", ""),
     vaultFolder: pick("VAULT_FOLDER", "Murmur"),

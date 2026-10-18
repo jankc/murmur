@@ -18,7 +18,7 @@ meetings_base = "~/Recordings/Meetings"
 
 [summary]
 # provider = "omlx"                # omlx | ollama — which local LLM server does the summarizing
-model = "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"   # omlx: an MLX/HF model id (oMLX resolves it
+model = "mlx-community/Qwen3.8-27B-4bit"   # omlx: an MLX/HF model id (oMLX resolves it
                                    # to its discovered local model). ollama: any pulled chat model.
 # ollama_host = "http://localhost:11434"   # set if ollama is remote or on a non-default port
 # omlx_base_url = "http://localhost:8000/v1"   # oMLX's OpenAI-compatible base URL (incl. /v1)

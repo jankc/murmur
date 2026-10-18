@@ -142,7 +142,7 @@ describe("no config file", () => {
     const dir = mkdtempSync(join(tmpdir(), "murmur-none-"));
     try {
       const cfg = loadConfig(dir);
-      expect(cfg.modelSummary).toBe("unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"); // the built-in default
+      expect(cfg.modelSummary).toBe("mlx-community/Qwen3.8-27B-4bit"); // the built-in default
       expect(cfg.recordBackend).toBe("ffmpeg");
       expect(cfg.port).toBe(7461);
     } finally {

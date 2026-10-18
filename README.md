@@ -23,7 +23,7 @@ brew install ffmpeg uv terminal-notifier    # terminal-notifier optional (notifi
 # Bun — via mise, or: curl -fsSL https://bun.sh/install | bash
 # uv  — via mise/brew (above), or: curl -fsSL https://astral.sh/uv/install.sh | sh   (drives the ASR venv)
 ```
-> Summaries need a running **oMLX** server (OpenAI-compatible, default `http://localhost:8000/v1`) with an MLX model available — the default is `unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit`. Or use Ollama: `brew install ollama`, pull any chat model, and set `[summary].provider = "ollama"`.
+> Summaries need a running **oMLX** server (OpenAI-compatible, default `http://localhost:8000/v1`) with an MLX model available — the default is `mlx-community/Qwen3.8-27B-4bit` (dense 27B: slower than a MoE model, but noticeably better summaries). Or use Ollama: `brew install ollama`, pull any chat model, and set `[summary].provider = "ollama"`.
 `ffmpeg`, oMLX (or Ollama) + a model, `bun`, and `uv` are required; `terminal-notifier` is optional. Building the `ownscribe` recording helper (below) also needs the **Xcode Command Line Tools** (`xcode-select --install`).
 
 The ASR engine (transcription + optional diarization) runs in one Python venv with both
@@ -53,7 +53,7 @@ Set up audio capture (see [Recording backends](#recording-backends) for the trad
 meetings_base = "~/Recordings/Meetings"
 
 [summary]
-model = "unsloth/Qwen3.6-35B-A3B-UD-MLX-4bit"   # an MLX/HF id served by oMLX
+model = "mlx-community/Qwen3.8-27B-4bit"   # an MLX/HF id served by oMLX
 # omlx_api_key = "..."      # if the oMLX server requires auth (base URL in the example)
 # provider = "ollama"       # summarize via Ollama instead; model = any pulled chat model
 
