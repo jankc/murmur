@@ -257,3 +257,20 @@ describe("recordingBase / isManagedRecording", () => {
     expect(recordingBase(cfg, lookalike)).toBe("recording"); // falls back to stem, not "meeting-x"
   });
 });
+
+describe("move merge guard", () => {
+  test("audio-less src merges into dest instead of deleting its audio", async () => {
+    const dest = await makeRecording(join(cfg.paths.processedDir, "2026-06"), STAMP);
+    await Bun.write(join(dest, "transcript.txt"), "old");
+    const src = join(cfg.paths.failedDir, STAMP);
+    mkdirSync(src, { recursive: true });
+    await Bun.write(join(src, "transcript.txt"), "new");
+    await Bun.write(join(src, "summary.md"), "sum");
+
+    expect(await move(cfg, STAMP, "processed")).toBe(dest);
+    expect(existsSync(join(dest, "recording.flac"))).toBe(true);
+    expect(await Bun.file(join(dest, "transcript.txt")).text()).toBe("new");
+    expect(existsSync(join(dest, "summary.md"))).toBe(true);
+    expect(existsSync(src)).toBe(false);
+  });
+});

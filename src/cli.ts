@@ -15,7 +15,7 @@ import { transcribe } from "./engines/asr.ts";
 import { summarize } from "./engines/summary.ts";
 import { archiveSummary } from "./archive.ts";
 import { type QueueItem } from "./queue.ts";
-import { resolveWav, folderAudio, recordingBase, isManagedRecording, move } from "./recordings.ts";
+import { resolveWav, folderAudio, recordingBase, isManagedRecording, move, locate } from "./recordings.ts";
 import { runImport } from "./import.ts";
 import { purge } from "./purge.ts";
 import { EngineError } from "./engines/errors.ts";
@@ -173,14 +173,14 @@ async function dispatchWav(wav: string): Promise<void> {
  *  restore the prior pause state. A Ctrl-C mid-run restores it too, so an interrupt can't leave
  *  the daemon stuck paused. With the daemon down there's nothing to coordinate. */
 async function reprocessInline(wav: string): Promise<void> {
-  const runAndReport = async () => {
+  const runAndReport = async (wav: string) => {
     const { txt, md } = await runInline(wav);
     console.log(`transcript: ${txt}`);
     console.log(`summary:    ${md}`);
   };
 
   if (!(await daemonUp())) {
-    await runAndReport();
+    await runAndReport(wav);
     return;
   }
 
@@ -205,7 +205,13 @@ async function reprocessInline(wav: string): Promise<void> {
       }
       await sleep(1000);
     }
-    await runAndReport();
+    // The daemon may have moved the folder (failed → processed) while we waited; re-resolve.
+    let fresh = wav;
+    if (isManagedRecording(cfg, wav)) {
+      const folder = await locate(cfg, recordingBase(cfg, wav));
+      fresh = (folder && (await folderAudio(folder))) || wav;
+    }
+    await runAndReport(fresh);
   } finally {
     process.removeListener("SIGINT", onSigint);
     await restore();

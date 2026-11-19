@@ -164,6 +164,14 @@ export async function move(cfg: Config, base: string, to: "processed" | "failed"
     // this for free — rename() overwrote the file.) A directory rename onto a non-empty dir would
     // otherwise fail and strand the folder in inbox/ for an endless reprocess loop. rm is a no-op
     // when dest is absent (the common case).
+    // Guard: never delete audio. If src holds none (a stale/concurrent run recreated a bare
+    // folder) but dest does, MERGE src's artifacts into dest instead of replacing it.
+    if ((await folderAudioRanked(src)).length === 0 && (await folderAudioRanked(dest)).length > 0) {
+      for (const entry of await readdir(src)) await rename(join(src, entry), join(dest, entry));
+      await rm(src, { recursive: true, force: true });
+      log.info("recordings", `merged ${base} → ${to} (kept existing audio)`);
+      return dest;
+    }
     await rm(dest, { recursive: true, force: true });
     try {
       await rename(src, dest); // atomic within the same filesystem
