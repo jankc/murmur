@@ -2,7 +2,9 @@
 // against the allow/ignore lists, and the non-timing nudge guards. No subprocess/notify — these are
 // the decision functions the MeetingWatcher orchestrates.
 import { test, expect, describe } from "bun:test";
-import { parseWatchLine, isMeetingEdge, shouldNudge } from "./meetwatch.ts";
+import { parseWatchLine, isMeetingEdge, shouldNudge, autoStopStep, MeetingWatcher, type AutoStopState } from "./meetwatch.ts";
+import type { Config } from "./config.ts";
+import type { Recorder } from "./recorder.ts";
 
 const ALLOW = ["com.microsoft.teams2", "com.tinyspeck.slackmacgap", "us.zoom.xos"];
 const VOICEINK = "com.prakashjoshipax.VoiceInk";
@@ -25,6 +27,17 @@ describe("parseWatchLine", () => {
 
   test("parses `mic off`", () => {
     expect(parseWatchLine("mic off")).toEqual({ kind: "off" });
+  });
+
+  test("parses the periodic `owners` report (list, empty, trimmed)", () => {
+    expect(parseWatchLine("owners com.microsoft.teams2.modulehost,com.foo")).toEqual({ kind: "owners", owners: ["com.microsoft.teams2.modulehost", "com.foo"] });
+    expect(parseWatchLine("owners")).toEqual({ kind: "owners", owners: [] });
+    expect(parseWatchLine("owners ")).toEqual({ kind: "owners", owners: [] });
+    expect(parseWatchLine("  owners  com.a , com.b ")).toEqual({ kind: "owners", owners: ["com.a", "com.b"] });
+  });
+
+  test("a lookalike prefix is not an owners line", () => {
+    expect(parseWatchLine("ownersx com.a")).toBeNull();
   });
 
   test("returns null for unrelated lines (stderr noise / blanks)", () => {
@@ -82,5 +95,96 @@ describe("shouldNudge", () => {
 
   test("allows a nudge once the cooldown has elapsed", () => {
     expect(shouldNudge({ ...base, lastStopAt: base.now - 31_000 })).toBe(true);
+  });
+});
+
+describe("autoStopStep", () => {
+  const idle: AutoStopState = { armed: false, misses: 0 };
+  const step = (state: AutoStopState, meetingOwner: boolean, recording = true, stopAfter = 3) =>
+    autoStopStep(state, { recording, meetingOwner, stopAfter });
+
+  test("never armed (no meeting app seen) → never stops, however long", () => {
+    let st = idle;
+    for (let i = 0; i < 50; i++) {
+      const r = step(st, false);
+      expect(r.stop).toBe(false);
+      st = r.state;
+    }
+  });
+
+  test("armed, then stopAfter consecutive misses → stop and reset", () => {
+    let st = step(idle, true).state;
+    expect(st).toEqual({ armed: true, misses: 0 });
+    st = step(st, false).state;
+    st = step(st, false).state;
+    const r = step(st, false);
+    expect(r.stop).toBe(true);
+    expect(r.state).toEqual(idle);
+  });
+
+  test("misses below the threshold, then the owner returns → no stop, misses reset", () => {
+    let st = step(idle, true).state;
+    st = step(st, false).state;
+    st = step(st, false).state;
+    expect(st.misses).toBe(2);
+    const r = step(st, true);
+    expect(r).toEqual({ state: { armed: true, misses: 0 }, stop: false });
+  });
+
+  test("not recording → reset (e.g. the user stopped during the countdown)", () => {
+    const r = step({ armed: true, misses: 2 }, false, false);
+    expect(r).toEqual({ state: idle, stop: false });
+  });
+
+  test("a non-allowlisted owner beside the meeting app is still a meeting owner → no stop", () => {
+    // The watcher computes meetingOwner = owners.some(matchesApp(allow)); the ignore-list is not consulted.
+    const owners = [VOICEINK, "com.microsoft.teams2.modulehost"];
+    const meetingOwner = owners.some((o) => ALLOW.some((a) => o === a || o.startsWith(a + ".")));
+    expect(step({ armed: true, misses: 2 }, meetingOwner)).toEqual({ state: { armed: true, misses: 0 }, stop: false });
+  });
+});
+
+describe("MeetingWatcher owners lines", () => {
+  const mk = (recording: boolean, stopAfterSeconds: number) => {
+    const stops: number[] = [];
+    const recorder = {
+      isRecording: () => recording,
+      stop: async () => { stops.push(1); return { ok: false, message: "test" }; }, // ok:false → no notify
+    } as unknown as Recorder;
+    const cfg = { repoDir: "/x", autorecord: { apps: ALLOW, ignoreApps: [], debounceSeconds: 4, cooldownSeconds: 30, stopAfterSeconds } } as unknown as Config;
+    const w = new MeetingWatcher(cfg, recorder);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return { w: w as any, stops };
+  };
+  const teams = { kind: "owners", owners: ["com.microsoft.teams2.modulehost"] } as const;
+  const none = { kind: "owners", owners: [] } as const;
+
+  test("an owners line with a meeting app neither nudges nor sets micOn", () => {
+    const { w } = mk(false, 5);
+    w.onEdge(teams);
+    expect(w.micOn).toBe(false);
+    expect(w.debounceTimer).toBeNull();
+    expect(w.owners).toEqual([]);
+  });
+
+  test("armed by the meeting app, stops after stopAfter empty reports; no nudge cooldown (back-to-back calls)", async () => {
+    const { w, stops } = mk(true, 5);
+    w.onEdge(teams);
+    for (let i = 0; i < 4; i++) w.onEdge(none);
+    expect(stops.length).toBe(0);
+    w.onEdge(none);
+    expect(stops.length).toBe(1);
+    expect(w.lastStopAt).toBe(0); // the next call's nudge must not be swallowed by the cooldown
+    expect(w.stopping).toBe(true);
+    await Bun.sleep(0);
+    expect(w.stopping).toBe(false);
+  });
+
+  test("stopAfterSeconds = 0 ignores owners lines entirely", () => {
+    const { w, stops } = mk(true, 0);
+    w.onEdge(teams);
+    for (let i = 0; i < 50; i++) w.onEdge(none);
+    expect(stops.length).toBe(0);
+    expect(w.autoStop).toEqual({ armed: false, misses: 0 });
   });
 });

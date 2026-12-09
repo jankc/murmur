@@ -116,6 +116,7 @@ mode = "notify"             # off (default) | notify
 # ignore_apps = []          # bundle ids to never nudge for (e.g. dictation tools) — a hard veto
 # debounce_seconds = 4      # mic must stay live this long before nudging (filters dings/blips)
 # cooldown_seconds = 30     # no nudge for this long after a recording stops
+# stop_after_seconds = 20   # auto-stop this long after the meeting app releases the mic (0 = off)
 ```
 
 How it works (and why it's precise): the ownscribe helper's `watch-mic` subcommand observes a **permission-free** CoreAudio signal (`kAudioDevicePropertyDeviceIsRunningSomewhere` — no Microphone grant, no prompt) and, on a rising edge, reads **which app holds the mic** by bundle id (the macOS 14.4+ process-object API — reads only, never a tap). murmur nudges only when a mic owner is in `apps` and none is in `ignore_apps`. Matching is **prefix-aware**, so an app's audio helper counts too — `com.microsoft.teams2` also matches Teams' `com.microsoft.teams2.modulehost` (the helper that actually opens the mic during a call), and likewise for Slack/Zoom helpers. Because it matches the **mic owner** — not "is some meeting app running" — dictation tools like VoiceInk are ignored even with Teams/Slack idling in the background. Guards prevent spam: a debounce, no nudge while already recording, and a post-stop cooldown; you're nudged at most once per call.
@@ -126,6 +127,8 @@ How it works (and why it's precise): the ownscribe helper's `watch-mic` subcomma
 3. Recommended: set **terminal-notifier to "Alerts"** (System Settings ▸ Notifications) so the prompt persists instead of auto-dismissing.
 
 `murmur doctor` reports detection status (and warns, never errors, if it's enabled but the backend isn't `ownscribe` or the helper predates `watch-mic`).
+
+**Auto-stop (opt-in):** set `stop_after_seconds` (e.g. `20`; 0 = off, 1–4 are raised to 5) and a recording is stopped — with a "Meeting ended — recording stopped" notification — that many seconds after the meeting app that held the mic during it lets go of it (the call ended). While murmur records, its own capture keeps the mic device running, so there is no `mic off` at hang-up; instead the helper's `watch-mic` also prints `owners <bundle-ids>` every second (input only, so muting doesn't count and notification chimes don't arm it). Auto-stop arms only once an app from `apps` is seen holding the mic during the recording, so recordings without a call never auto-stop; `ignore_apps` plays no part. Missing reports (sensor restarting) never advance the countdown. Needs a rebuilt helper — `murmur doctor` warns if it lacks `owners` output. Apps that never release the mic simply never auto-stop (stop manually as before).
 
 **Ignoring an app:** non-listed apps are already ignored, but to hard-veto one (a dictation tool, say), add its bundle id to `ignore_apps`. Find an app's bundle id by watching its mic use directly:
 ```sh

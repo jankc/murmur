@@ -87,6 +87,9 @@ model = "mlx-community/Qwen3.8-27B-4bit"   # omlx: an MLX/HF model id (oMLX reso
                                      # (e.g. start a VoiceInk dictation and read `mic on <id>`).
 # debounce_seconds = 4               # mic must stay live this long before nudging (ignores blips)
 # cooldown_seconds = 30              # suppress nudges for this long after a recording stops
+# stop_after_seconds = 0             # auto-stop a recording this many seconds after the meeting app that
+                                     # held the mic during it releases it (call ended). 0 = off; 1–4 → 5.
+                                     # Needs the rebuilt helper (`owners` output); see `murmur doctor`.
 
 # External recording sources for `murmur import`. Each [[sources]] is a
 # generic "folder" adapter: root + glob + a 6-group (Y M D H Mi S) timestamp regex over the file's

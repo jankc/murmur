@@ -48,6 +48,17 @@ test("ownscribe killed before merging: recovers the recording from its .tmp.wav 
   expect(existsSync(cfg.paths.recordingState)).toBe(false);
 });
 
+test("start() refuses while a previous recording is still finalizing, leaving recording.json untouched", async () => {
+  const state = JSON.stringify({ backend: "ownscribe", base: "meeting-2026-11-13_10-00-00", startedAt: Date.now(), parts: [{ pid: 2 ** 22 + 1, file: "x.oa.wav" }], stoppingPid: process.pid });
+  writeFileSync(cfg.paths.recordingState, state);
+
+  // childPath without terminal-notifier: the refusal banner must not pop up during `bun test`.
+  const res = await new MeetingRecorder({ ...cfg, childPath: "/nonexistent" }).start();
+
+  expect(res).toEqual({ ok: false, message: "previous recording is still finalizing" });
+  expect(readFileSync(cfg.paths.recordingState, "utf8")).toBe(state);
+});
+
 test("orphan sweep leaves a recording alone while a live stop() is finalizing it", async () => {
   const name = "meeting-2026-10-16_14-01-27";
   const capture = join(cfg.paths.partialDir, `${name}.oa.wav`);

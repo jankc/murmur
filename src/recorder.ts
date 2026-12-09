@@ -85,6 +85,14 @@ export class MeetingRecorder implements Recorder {
 
   async start(): Promise<{ ok: boolean; message: string; base?: string }> {
     if (this.isRecording()) return { ok: false, message: "already recording" };
+    // A stop() is still finalizing the previous capture (pids dead, so isRecording() is false):
+    // starting now would overwrite recording.json and orphan it. Also covers stop + quick record.
+    const prev = this.readState();
+    if (prev?.stoppingPid && alive(prev.stoppingPid)) {
+      // Banner too: the nudge runs `murmur record` detached, so the CLI's stdout reaches nobody.
+      notify(this.cfg, "Previous recording is still finalizing — try again in a moment");
+      return { ok: false, message: "previous recording is still finalizing" };
+    }
     await this.finalizeOrphans(); // clear any crashed/stale recording first
 
     const ts = stamp(new Date());

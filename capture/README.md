@@ -32,7 +32,9 @@ and stops it with SIGINT, then ffmpeg-transcodes the result to 16 kHz s16le.
    `src/meetwatch.ts`): it observes `kAudioDevicePropertyDeviceIsRunningSomewhere` on the default
    input device and, on a rising edge, attributes the mic owner(s) by bundle id via the macOS 14.4+
    process-object API (`kAudioHardwarePropertyProcessObjectList` + `kAudioProcessPropertyIsRunningInput`
-   + `kAudioProcessPropertyBundleID`), emitting `mic on <bundleids>` / `mic off` to stdout. It only
+   + `kAudioProcessPropertyBundleID`), emitting `mic on <bundleids>` / `mic off` to stdout, plus (mur004) an unconditional `owners <bundleids>`
+   line every second from the same input-only process read — the end-of-call signal while murmur's
+   own capture keeps the device running (no `mic off` then). It only
    *reads* run-state (never creates a process tap), so it needs **no** TCC grant and is deliberately
    **not** in the self-disclaim list below.
 4. **Self-disclaim** of the mic-touching subcommands (`capture`, `request-mic`). macOS attributes
@@ -90,7 +92,8 @@ fails — `build.sh`'s direct `swiftc` call is the real, supported build path.
 patch is ever lost, `murmur record` fails loudly with `Unknown option: --max-duration` rather than
 silently dropping the cap; if the `request-mic`/self-disclaim patch is lost, menubar-launched
 recordings silently lose the mic again; if the `watch-mic` patch is lost, meeting auto-detection
-no-ops and `murmur doctor` warns (it never breaks recording). The stable code-signing means a rebuild does **not** reset
+no-ops and `murmur doctor` warns (it never breaks recording); if its 1 s `owners` line (mur004) is lost,
+auto-stop never fires and `murmur doctor` warns. The stable code-signing means a rebuild does **not** reset
 the Microphone/Screen Recording grants — but only while the `murmur-ownscribe-codesign` identity
 stays in your keychain; lose it and the build falls back to ad-hoc and the grants reset.
 

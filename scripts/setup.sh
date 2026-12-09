@@ -30,7 +30,8 @@ ln -sf "$REPO_DIR/src/cli.ts" "$HOME/.local/bin/murmur"
 echo "==> capture helper (ownscribe backend)"
 if command -v swiftc >/dev/null 2>&1; then
   bash "$REPO_DIR/capture/build.sh"
-  cp "$REPO_DIR/capture/bin/ownscribe-audio" "$HOME/.local/bin/ownscribe-audio"
+  # install, not cp: overwriting a signed binary in place gets it SIGKILLed (code-signature cache)
+  install -m755 "$REPO_DIR/capture/bin/ownscribe-audio" "$HOME/.local/bin/ownscribe-audio"
   echo "    built + installed ownscribe-audio"
 else
   echo "    skipped (no swiftc — install Xcode CLT: xcode-select --install — for the ownscribe backend)"

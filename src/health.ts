@@ -107,25 +107,33 @@ export async function runChecks(cfg: Config): Promise<Check[]> {
     } else if (!(await fileOk(cfg.ownscribeBin))) {
       add("meeting detection", false, `ownscribe-audio not found at ${cfg.ownscribeBin} — build it (README → Recording backends)`, "warn");
     } else {
-      const hasWatch = await helperHasWatchMic(cfg.ownscribeBin, cfg.childPath);
+      const hasWatch = await helperHelpHas(cfg.ownscribeBin, cfg.childPath, "watch-mic");
       add("meeting detection", hasWatch,
         hasWatch ? `on (mode=${cfg.autorecord.mode}; allow: ${cfg.autorecord.apps.join(", ") || "(none)"})`
                  : "installed ownscribe-audio lacks `watch-mic` — rebuild the helper (bash capture/build.sh)",
         "warn");
+      // mur004 auto-stop needs the helper's periodic `owners` line; without it auto-stop just never fires.
+      if (cfg.autorecord.stopAfterSeconds > 0) {
+        const hasOwners = await helperHelpHas(cfg.ownscribeBin, cfg.childPath, "owners");
+        add("meeting auto-stop", hasOwners,
+          hasOwners ? `on (stop after ${cfg.autorecord.stopAfterSeconds}s without the meeting app)`
+                    : "installed ownscribe-audio lacks `owners` output — rebuild the helper for auto-stop (bash capture/build.sh)",
+          "warn");
+      }
     }
   }
 
   return checks;
 }
 
-/** Cheap probe: does the installed ownscribe-audio advertise the `watch-mic` subcommand? Reads its
- *  --help (printed to stderr); false on any error so the caller just warns. */
-async function helperHasWatchMic(bin: string, childPath: string): Promise<boolean> {
+/** Cheap probe: does the installed ownscribe-audio's --help (printed to stderr) mention `token` —
+ *  `watch-mic` for detection, `owners` for auto-stop? False on any error so the caller just warns. */
+async function helperHelpHas(bin: string, childPath: string, token: string): Promise<boolean> {
   try {
     const p = Bun.spawn([bin, "--help"], { env: { ...process.env, PATH: childPath }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const out = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text());
     await p.exited;
-    return /\bwatch-mic\b/.test(out);
+    return new RegExp(`\\b${token}\\b`).test(out);
   } catch {
     return false;
   }

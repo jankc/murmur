@@ -50,6 +50,7 @@ export interface Config {
     ignoreApps: string[]; // denylist of bundle ids that must never nudge (e.g. dictation tools)
     debounceSeconds: number; // confirm the mic is still live this long before nudging
     cooldownSeconds: number; // suppress nudges for this long after a recording stops
+    stopAfterSeconds: number; // mur004 auto-stop: stop a recording this long after its meeting app releases the mic (0 = off; 1–4 → 5)
   };
 
   // PATH handed to spawned children so ffmpeg/python/ollama/terminal-notifier resolve.
@@ -91,6 +92,7 @@ const KEYS = [
   "AUTORECORD_IGNORE_APPS",
   "AUTORECORD_DEBOUNCE_SECONDS",
   "AUTORECORD_COOLDOWN_SECONDS",
+  "AUTORECORD_STOP_AFTER_SECONDS",
 ] as const;
 
 // Default meeting-app allowlist (bundle ids): Microsoft Teams, Slack, Zoom. Editable via
@@ -160,6 +162,7 @@ function tomlToRawEnv(toml: Record<string, any>): RawEnv {
     AUTORECORD_IGNORE_APPS: list(auto.ignore_apps),
     AUTORECORD_DEBOUNCE_SECONDS: auto.debounce_seconds,
     AUTORECORD_COOLDOWN_SECONDS: auto.cooldown_seconds,
+    AUTORECORD_STOP_AFTER_SECONDS: auto.stop_after_seconds,
   };
   const raw: RawEnv = {};
   for (const k of KEYS) {
@@ -243,6 +246,8 @@ export function loadConfig(repoDir: string = REPO_DIR): Config {
       ignoreApps: parseList(pick("AUTORECORD_IGNORE_APPS", "")),
       debounceSeconds: num("AUTORECORD_DEBOUNCE_SECONDS", 4),
       cooldownSeconds: num("AUTORECORD_COOLDOWN_SECONDS", 30),
+      // Positive values below 5 are raised to 5: a 1–4 s countdown would stop a live call on a blip.
+      stopAfterSeconds: ((n) => (n > 0 && n < 5 ? 5 : n))(num("AUTORECORD_STOP_AFTER_SECONDS", 0)),
     },
     childPath: buildChildPath(pythonBin),
   };
@@ -288,6 +293,7 @@ export function configAsEnv(cfg: Config): Record<string, string> {
     AUTORECORD_IGNORE_APPS: cfg.autorecord.ignoreApps.join(","),
     AUTORECORD_DEBOUNCE_SECONDS: String(cfg.autorecord.debounceSeconds),
     AUTORECORD_COOLDOWN_SECONDS: String(cfg.autorecord.cooldownSeconds),
+    AUTORECORD_STOP_AFTER_SECONDS: String(cfg.autorecord.stopAfterSeconds),
   };
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(all)) if (v !== "") out[k] = v;

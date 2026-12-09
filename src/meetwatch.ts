@@ -3,6 +3,10 @@
 // the mic owner against the meeting allowlist / ignore-list, and — subject to debounce, an
 // already-recording guard, and a post-stop cooldown — nudges a one-click recording via notify().
 //
+// mur004 auto-stop: the sensor also prints `owners <bundleid,…>` once per second (input-only mic owners).
+// While murmur records, its own capture keeps the mic device running, so hang-up never yields a `mic
+// off`; the per-process owner set is the end-of-call signal. Counting those lines is the clock.
+//
 // The helper is a dumb sensor; ALL policy lives here in TypeScript so it's unit-testable (see the
 // exported pure helpers below). Detection runs only inside the daemon (the long-lived LaunchAgent),
 // only when [autorecord].mode !== "off" and the backend is ownscribe.
@@ -17,16 +21,19 @@ import { sleep } from "./util.ts";
 
 // ── Pure helpers (unit-tested) ──────────────────────────────────────────────────────────────────
 
-export type MicEdge = { kind: "on"; owners: string[] } | { kind: "off" };
+export type MicEdge = { kind: "on"; owners: string[] } | { kind: "off" } | { kind: "owners"; owners: string[] };
+
+const splitOwners = (rest: string): string[] => (rest ? rest.split(",").map((s) => s.trim()).filter(Boolean) : []);
 
 /** Parse one line of `watch-mic` output. `mic on a,b` → owners ["a","b"]; `mic on` → []; `mic off`
- *  → off; anything else (blank, stderr noise) → null. */
+ *  → off; `owners a,b` / bare `owners` → the periodic owner report (mur004); anything else (blank,
+ *  stderr noise) → null. */
 export function parseWatchLine(line: string): MicEdge | null {
   const t = line.trim();
   if (t === "mic off") return { kind: "off" };
+  if (t === "owners" || t.startsWith("owners ")) return { kind: "owners", owners: splitOwners(t.slice("owners".length).trim()) };
   if (t === "mic on" || t.startsWith("mic on ")) {
-    const rest = t.slice("mic on".length).trim();
-    return { kind: "on", owners: rest ? rest.split(",").map((s) => s.trim()).filter(Boolean) : [] };
+    return { kind: "on", owners: splitOwners(t.slice("mic on".length).trim()) };
   }
   return null;
 }
@@ -62,6 +69,25 @@ export function shouldNudge(args: {
   return true;
 }
 
+export type AutoStopState = { armed: boolean; misses: number };
+
+/** One step of the auto-stop countdown, per `owners` line (mur004). `meetingOwner` = some owner
+ *  matches the allowlist (prefix-aware); the ignore-list is deliberately NOT consulted — a dictation
+ *  tool holding the mic must not read as "meeting gone". Arms once a meeting app is seen during the
+ *  recording, then stops after `stopAfter` consecutive lines without one. Not recording → reset, so
+ *  a recording that never had a meeting app (or a user stop mid-countdown) never auto-stops. */
+export function autoStopStep(
+  state: AutoStopState,
+  args: { recording: boolean; meetingOwner: boolean; stopAfter: number },
+): { state: AutoStopState; stop: boolean } {
+  const reset = { armed: false, misses: 0 };
+  if (!args.recording) return { state: reset, stop: false };
+  if (args.meetingOwner) return { state: { armed: true, misses: 0 }, stop: false };
+  if (!state.armed) return { state, stop: false };
+  const misses = state.misses + 1;
+  return misses >= args.stopAfter ? { state: reset, stop: true } : { state: { armed: true, misses }, stop: false };
+}
+
 // ── Watcher ─────────────────────────────────────────────────────────────────────────────────────
 
 export class MeetingWatcher {
@@ -72,6 +98,8 @@ export class MeetingWatcher {
   private armed = true; // may nudge for the current call
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private lastStopAt = 0;
+  private autoStop: AutoStopState = { armed: false, misses: 0 }; // mur004 countdown state
+  private stopping = false; // an auto-stop is awaiting recorder.stop() (which blocks through finalize)
   private readonly executeCmd: string;
 
   constructor(private cfg: Config, private recorder: Recorder) {
@@ -85,7 +113,7 @@ export class MeetingWatcher {
   start(): void {
     this.stopped = false;
     void this.runLoop();
-    log.info("meetwatch", `meeting detection on — mode=notify allow=[${this.cfg.autorecord.apps.join(", ")}]${this.cfg.autorecord.ignoreApps.length ? ` ignore=[${this.cfg.autorecord.ignoreApps.join(", ")}]` : ""}`);
+    log.info("meetwatch", `meeting detection on — mode=notify allow=[${this.cfg.autorecord.apps.join(", ")}]${this.cfg.autorecord.ignoreApps.length ? ` ignore=[${this.cfg.autorecord.ignoreApps.join(", ")}]` : ""} stop_after=${this.cfg.autorecord.stopAfterSeconds}`);
   }
 
   /** Stop the watcher and tear down the sensor process + any pending timer. */
@@ -113,6 +141,7 @@ export class MeetingWatcher {
       } catch (err) {
         log.warn("meetwatch", `watch-mic error: ${String(err)}`);
       }
+      this.autoStop = { ...this.autoStop, misses: 0 }; // no owner lines while the sensor is down → restart absence counting (armed is kept)
       if (this.stopped) break;
       log.warn("meetwatch", `watch-mic exited — restarting in ${backoffMs}ms`);
       await sleep(backoffMs);
@@ -145,6 +174,10 @@ export class MeetingWatcher {
   }
 
   private onEdge(edge: MicEdge): void {
+    if (edge.kind === "owners") { // periodic report: auto-stop only — never reaches the mic on/off + nudge logic
+      if (this.cfg.autorecord.stopAfterSeconds > 0) this.onOwners(edge.owners);
+      return;
+    }
     if (edge.kind === "off") {
       this.micOn = false;
       this.owners = [];
@@ -162,6 +195,40 @@ export class MeetingWatcher {
     // Debounce: only nudge if the mic is still live after the window (filters dings / quick blips).
     this.clearDebounce();
     this.debounceTimer = setTimeout(() => this.maybeNudge(), this.cfg.autorecord.debounceSeconds * 1000);
+  }
+
+  private onOwners(owners: string[]): void {
+    if (this.stopping) return; // a previous auto-stop is still finalizing
+    const meetingOwner = owners.some((o) => matchesApp(o, this.cfg.autorecord.apps));
+    const wasArmed = this.autoStop.armed;
+    const step = autoStopStep(this.autoStop, {
+      recording: this.recorder.isRecording(),
+      meetingOwner,
+      stopAfter: this.cfg.autorecord.stopAfterSeconds,
+    });
+    this.autoStop = step.state;
+    if (step.state.armed && !wasArmed) log.info("meetwatch", "auto-stop armed — meeting app holds the mic during this recording");
+    if (step.stop) void this.autoStopRecording();
+  }
+
+  /** Stop the recording because its meeting app released the mic. recorder.stop() blocks through
+   *  finalize (minutes) and can throw, so: guard against re-entry and only announce a stop that
+   *  happened. Deliberately NO lastStopAt/cooldown: the call has ended, so the next call's nudge
+   *  (back-to-back meetings) must not be swallowed; a click during finalize is refused by
+   *  recorder.start() with a banner rather than clobbering the finalizing recording. */
+  private async autoStopRecording(): Promise<void> {
+    this.stopping = true;
+    log.info("meetwatch", `meeting app released the mic for ${this.cfg.autorecord.stopAfterSeconds}s — auto-stopping recording`);
+    void clearMeetingDetected(this.cfg).catch(() => {});
+    try {
+      const res = await this.recorder.stop();
+      if (res.ok) notify(this.cfg, "Meeting ended — recording stopped");
+      else log.info("meetwatch", `auto-stop: ${res.message}`);
+    } catch (err) {
+      log.warn("meetwatch", `auto-stop failed: ${String(err)}`);
+    } finally {
+      this.stopping = false;
+    }
   }
 
   private maybeNudge(): void {

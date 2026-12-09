@@ -19,7 +19,7 @@ const ENV_KEYS = [
   "MURMUR_PORT", "MURMUR_PYTHON", "ASR_MODEL", "ASR_LANG",
   "DIARIZE", "DIARIZE_NUM_SPEAKERS", "HF_TOKEN", "OLLAMA_HOST", "PROMPTS_DIR", "RECORD_BACKEND",
   "RECORD_DEVICE_INDEX", "OWNSCRIBE_BIN", "MAX_DURATION_SECONDS", "PROCESS_TIMEOUT_SECONDS",
-  "RECORD_PAN_FILTER", "RECORD_SILENCE_DB", "OBSIDIAN_VAULT", "VAULT_FOLDER",
+  "RECORD_PAN_FILTER", "RECORD_SILENCE_DB", "OBSIDIAN_VAULT", "VAULT_FOLDER", "AUTORECORD_STOP_AFTER_SECONDS",
 ];
 let savedEnv: Record<string, string | undefined>;
 beforeEach(() => {
@@ -135,6 +135,26 @@ silence_db = -40
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("[autorecord].stop_after_seconds (mur004)", () => {
+  const withToml = (v: string | null, fn: (dir: string) => void) => {
+    const dir = tmpRepo({ "murmur.toml": `meetings_base = "/p"\n[autorecord]\n${v === null ? "" : `stop_after_seconds = ${v}\n`}` });
+    try { fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+
+  test("defaults to 0 (off)", () => withToml(null, (d) => expect(loadConfig(d).autorecord.stopAfterSeconds).toBe(0)));
+  test("reads the toml value", () => withToml("20", (d) => expect(loadConfig(d).autorecord.stopAfterSeconds).toBe(20)));
+  test("env overrides toml", () => withToml("20", (d) => {
+    process.env.AUTORECORD_STOP_AFTER_SECONDS = "30";
+    expect(loadConfig(d).autorecord.stopAfterSeconds).toBe(30);
+  }));
+  test("1–4 are raised to 5; 5 and 0 are untouched", () => {
+    for (const [raw, want] of [["1", 5], ["4", 5], ["5", 5], ["0", 0]] as const) {
+      withToml(raw, (d) => expect(loadConfig(d).autorecord.stopAfterSeconds).toBe(want));
+    }
+  });
+  test("is reported by configAsEnv (print-env)", () => withToml("20", (d) => expect(configAsEnv(loadConfig(d)).AUTORECORD_STOP_AFTER_SECONDS).toBe("20")));
 });
 
 describe("no config file", () => {

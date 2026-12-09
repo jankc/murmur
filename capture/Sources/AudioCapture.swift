@@ -840,7 +840,7 @@ func printUsage() {
         list-apps            Show running applications
         list-devices         Show available audio input devices
         request-mic          Trigger the microphone permission prompt, then exit
-        watch-mic            Emit `mic on <bundleids>` / `mic off` as the mic goes live (permission-free)
+        watch-mic            Emit `mic on <bundleids>` / `mic off` as the mic goes live, plus `owners <bundleids>` every second (permission-free)
 
     """, stderr)
 }
@@ -915,6 +915,13 @@ private func reExecDisclaimed() -> Never {
 // NOT in the self-disclaim list. Consumed by src/meetwatch.ts. There is deliberately NO listener on
 // `kAudioProcessPropertyIsRunningInput` (those callbacks are unreliable on macOS): the device-level
 // running-state edge is the wake-up, and the process list is read synchronously on that edge.
+//
+// [LOCAL PATCH (mur004)] Additionally prints `owners <bundleid,…>` once per second for the helper's
+// whole lifetime (empty list → bare `owners`), from the same input-only process read. Needed because
+// while murmur itself records, its capture keeps the device running, so a meeting app hanging up
+// produces no `mic off`; the per-process set is the only end-of-call signal. It does not depend on
+// the default input device. Every tick is printed (no dedupe) so the daemon can count lines as a
+// clock: no lines → its auto-stop countdown does not advance.
 
 /// The system's current default input device, or kAudioObjectUnknown if none.
 private func currentDefaultInputDevice() -> AudioDeviceID {
@@ -1043,8 +1050,18 @@ func watchMic() {
         signalSources.append(src)
     }
 
+    // [LOCAL PATCH (mur004)] 1 s `owners` heartbeat. Retained on this never-returning frame like the
+    // signal sources; runs on the same serial queue so lines never interleave with mic on/off.
+    let ownersTimer = DispatchSource.makeTimerSource(queue: queue)
+    ownersTimer.schedule(deadline: .now() + 1, repeating: 1)
+    ownersTimer.setEventHandler {
+        print("owners \(micOwnerBundleIDs().joined(separator: ","))")
+        fflush(stdout)
+    }
+    ownersTimer.resume()
+
     queue.async { emit() } // emit initial state — the mic may already be live when we start
-    withExtendedLifetime(signalSources) { CFRunLoopRun() }
+    withExtendedLifetime((signalSources, ownersTimer)) { CFRunLoopRun() }
 }
 
 func main() {
