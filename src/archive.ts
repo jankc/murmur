@@ -89,12 +89,12 @@ export async function archiveSummary(
   await mkdir(monthDir, { recursive: true });
   // Replace any prior note for this recording (same timestamp prefix) — its title may have
   // changed on reprocessing — so the vault always reflects the latest summary, no duplicates.
-  for (const f of readdirSync(monthDir)) {
-    if (f.startsWith(prefix) && f.endsWith(".md") && join(monthDir, f) !== out) {
-      try { rmSync(join(monthDir, f)); } catch {}
-    }
-  }
+  // Write the new note first: a failed write must not leave the vault without either note.
+  const stale = readdirSync(monthDir).filter((f) => f.startsWith(prefix) && f.endsWith(".md") && join(monthDir, f) !== out);
   await Bun.write(out, fm + summaryText.replace(/^\s+/, ""));
+  for (const f of stale) {
+    try { rmSync(join(monthDir, f)); } catch {}
+  }
   log.info("archive", `→ ${out}`);
 }
 
