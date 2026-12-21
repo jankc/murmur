@@ -6,7 +6,7 @@ import type { Config } from "./config.ts";
 import type { Queue, QueueItem } from "./queue.ts";
 import { basename } from "node:path";
 import { artifactsFor } from "./paths.ts";
-import { move, currentAudioFor } from "./recordings.ts";
+import { move, currentAudioFor, isManagedRecording } from "./recordings.ts";
 import type { Recorder } from "./recorder.ts";
 import { PauseStore, writeCurrent, clearCurrent, readCurrent } from "./jobstate.ts";
 import { transcribe } from "./engines/asr.ts";
@@ -94,6 +94,10 @@ export class Worker {
     const ac = new AbortController();
     const job = await this.resolveAudio(queued);
     this.current = { ac, job };
+    // An external one-off file (`murmur process /some/file.flac` via the daemon) is keyed by its
+    // filename stem; move() resolves by basename, so for it a managed recording with the same
+    // basename would be relocated. Only managed recordings get lifecycle moves (as in cli runInline).
+    const managed = isManagedRecording(this.cfg, job.wavPath);
     try {
       // The job is in inbox/<base>/ → process it unconditionally, overwriting any prior outputs.
       // (Re-dropping a recording into inbox is the supported way to reprocess; there are no
@@ -128,7 +132,7 @@ export class Worker {
       // queued-but-already-moved, which would retry a now-missing path and misfile a completed
       // job into failed/.
       await this.queue.commitDequeue(job.basename);
-      const dest = await move(this.cfg, job.basename, "processed");
+      const dest = managed ? await move(this.cfg, job.basename, "processed") : folder; // external: outputs stay beside the file
       await clearCurrent(this.cfg);
       // Clicking the banner opens the processed folder in Finder (its recording/transcript/summary).
       // `move` returns null only if the folder couldn't be relocated — then omit the action rather
@@ -152,7 +156,7 @@ export class Worker {
         log.error("worker", `${job.basename}: ${String(err)}${err instanceof EngineError && err.detail ? `\nstderr: ${err.detail}` : ""}`);
         await logFailure(this.cfg, job.basename, stage, code, job.wavPath);
         // Move out of inbox/ so a poison recording doesn't get re-enqueued every restart.
-        await move(this.cfg, job.basename, "failed");
+        if (managed) await move(this.cfg, job.basename, "failed");
         await this.queue.commitDequeue(job.basename);
         await clearCurrent(this.cfg);
       }
