@@ -66,19 +66,13 @@ def diarize(audio: str, num_speakers, token: str):
 
     # Feed a preloaded waveform instead of the path: pyannote's built-in decoding goes through
     # torchcodec, whose dylibs are pinned to specific ffmpeg majors (4-8) — a Homebrew ffmpeg
-    # upgrade silently broke diarization for weeks. scipy is already in the venv (aec.py).
-    from scipy.io import wavfile
+    # upgrade silently broke diarization for weeks. mlx_whisper's load_audio decodes any format
+    # (FLAC/m4a/WAV) to 16 kHz mono float32 via the ffmpeg CLI, the same path transcribe() uses.
+    import numpy as np
+    from mlx_whisper.audio import load_audio
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # CoreAudio/ffmpeg WAVs may carry chunks scipy ignores
-        sr, wav = wavfile.read(audio)
-    if wav.dtype.kind in "iu":
-        import numpy as np
-
-        wav = wav.astype("float32") / np.iinfo(wav.dtype).max
-    wav = torch.from_numpy(wav.astype("float32"))
-    wav = wav.mean(dim=1) if wav.ndim > 1 else wav
-    out = pipe({"waveform": wav.unsqueeze(0), "sample_rate": int(sr)}, **kwargs)
+    wav = torch.from_numpy(np.array(load_audio(audio), dtype="float32"))
+    out = pipe({"waveform": wav.unsqueeze(0), "sample_rate": 16000}, **kwargs)
     # pyannote.audio 4.x wraps the result; the Annotation exposes itertracks().
     ann = getattr(out, "speaker_diarization", None)
     if ann is None or not hasattr(ann, "itertracks"):
