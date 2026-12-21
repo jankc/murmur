@@ -82,9 +82,10 @@ function reanchor(out: AsrOutput, offset: number): void {
 
 // Require this many continuous seconds of sound before the trim stops — short blips in an
 // otherwise-quiet lead-in (breaths, keyboard, a cough) don't prematurely end the head/tail trim.
+// silenceremove also discards that confirming sound, so trimWindow() adds it back to the cut.
 const TRIM_MIN_SOUND_S = 2;
 
-interface Trimmed {
+export interface Trimmed {
   path: string; // file ASR should read (trimmed temp, or the original on fallback)
   offset: number; // seconds removed from the head — added back to timestamps via reanchor()
   cleanup: () => Promise<void>;
@@ -110,11 +111,26 @@ async function ffmpeg(args: string[], cfg: Config, logPath: string, signal: Abor
   }
 }
 
+/** Where to cut, from the durations of the head-only and tail-only silenceremove passes. Those
+ *  passes are used purely to MEASURE: `start_duration` makes silenceremove also discard the
+ *  TRIM_MIN_SOUND_S of sound that confirmed speech began, so each reported cut overshoots by that
+ *  much and we add it back (the real speech start/end sit TRIM_MIN_SOUND_S inside the measured cut). */
+export function trimWindow(origDur: number, headDur: number, tailDur: number): { start: number; end: number } {
+  const headCut = origDur - headDur;
+  const tailCut = origDur - tailDur;
+  return {
+    start: Math.max(0, headCut - TRIM_MIN_SOUND_S),
+    end: Math.min(origDur, origDur - tailCut + TRIM_MIN_SOUND_S),
+  };
+}
+
 /** Trim leading + trailing near-silence into a 16 kHz mono temp wav for ASR, returning the head
  *  offset so the caller can re-anchor timestamps. Only the ends are trimmed — internal pauses are
- *  preserved (the `areverse` sandwich), so the timeline (and diarization) stays intact. Any
- *  failure falls back to the original file (offset 0): trimming must never lose a meeting. */
-async function trimSilence(cfg: Config, src: string, label: string, logPath: string, signal: AbortSignal): Promise<Trimmed> {
+ *  preserved, so the timeline (and diarization) stays intact. The silenceremove passes (head, and
+ *  tail via an `areverse` sandwich) only measure; the audio is cut from the ORIGINAL in one
+ *  `-ss/-to` pass (see trimWindow). Any failure falls back to the original file (offset 0):
+ *  trimming must never lose a meeting. */
+export async function trimSilence(cfg: Config, src: string, label: string, logPath: string, signal: AbortSignal): Promise<Trimmed> {
   const noop: Trimmed = { path: src, offset: 0, cleanup: async () => {} };
   mkdirSync(dirname(logPath), { recursive: true });
 
@@ -123,8 +139,10 @@ async function trimSilence(cfg: Config, src: string, label: string, logPath: str
   const wav = ["-ar", "16000", "-ac", "1"]; // what whisper/pyannote want anyway
   const stamp = `${label}.${process.pid}`;
   const headTmp = join(tmpdir(), `murmur-trim-${stamp}-head.wav`);
+  const tailTmp = join(tmpdir(), `murmur-trim-${stamp}-tail.wav`);
   const finalTmp = join(tmpdir(), `murmur-trim-${stamp}.wav`);
   const rmTmp = (f: string) => rm(f, { force: true }).catch(() => {});
+  const rmAll = () => Promise.all([rmTmp(headTmp), rmTmp(tailTmp)]);
   const abortIfCancelled = () => { if (signal.aborted) throw new AbortError("asr trim aborted"); };
 
   try {
@@ -134,33 +152,47 @@ async function trimSilence(cfg: Config, src: string, label: string, logPath: str
       return noop;
     }
 
-    // 1. Head-only trim → its duration gives the exact head offset (origDur − headDur). Keeping
-    //    this a separate pass is what lets us measure the head cut precisely; the tail pass below
-    //    operates on this file, so the offset stays valid.
+    // 1. Measure the head and tail passes (both on the original). Their outputs are throwaway.
     if ((await ffmpeg(["-i", src, "-af", headFilter, ...wav, headTmp], cfg, logPath, signal)) !== 0) {
       abortIfCancelled();
       log.warn("asr", `${label}: head trim failed — using untrimmed audio`);
-      await rmTmp(headTmp);
+      await rmAll();
       return noop;
     }
     const headDur = await probeDurationSeconds(cfg, headTmp);
-    if (headDur === null) { await rmTmp(headTmp); return noop; }
-    const offset = Math.max(0, origDur - headDur);
-
-    // 2. Trailing-silence trim on the head-trimmed file (leaves the head, hence `offset`, intact).
-    //    If it fails we still transcribe the head-trimmed audio — the head fix is the important one.
-    if ((await ffmpeg(["-i", headTmp, "-af", tailFilter, ...wav, finalTmp], cfg, logPath, signal)) !== 0) {
+    if (headDur === null) { await rmAll(); return noop; }
+    // A failed tail pass just means no tail trim — the head trim still applies.
+    let tailDur = origDur;
+    if ((await ffmpeg(["-i", src, "-af", tailFilter, ...wav, tailTmp], cfg, logPath, signal)) !== 0) {
       abortIfCancelled();
-      log.warn("asr", `${label}: tail trim failed — transcribing head-trimmed audio (head +${offset.toFixed(1)}s)`);
-      await rmTmp(finalTmp);
-      return { path: headTmp, offset, cleanup: () => rmTmp(headTmp) };
+      log.warn("asr", `${label}: tail trim failed — trimming the head only`);
+    } else {
+      tailDur = (await probeDurationSeconds(cfg, tailTmp)) ?? origDur;
     }
-    await rmTmp(headTmp);
+    await rmAll();
+
+    // 2. One sample-accurate cut of the original (-ss/-to after -i).
+    const { start, end } = trimWindow(origDur, headDur, tailDur);
+    if (end - start < 1) {
+      log.warn("asr", `${label}: trim left <1s of audio — using untrimmed audio`);
+      return noop;
+    }
+    if ((await ffmpeg(["-i", src, "-ss", String(start), "-to", String(end), ...wav, finalTmp], cfg, logPath, signal)) !== 0) {
+      abortIfCancelled();
+      log.warn("asr", `${label}: trim cut failed — using untrimmed audio`);
+      await rmTmp(finalTmp);
+      return noop;
+    }
     const finalDur = await probeDurationSeconds(cfg, finalTmp);
-    log.info("asr", `${label}: trimmed silence — head +${offset.toFixed(1)}s, ${origDur.toFixed(0)}s → ${(finalDur ?? 0).toFixed(0)}s`);
-    return { path: finalTmp, offset, cleanup: () => rmTmp(finalTmp) };
+    if (finalDur === null || finalDur <= 0) {
+      log.warn("asr", `${label}: trim produced empty audio — using untrimmed audio`);
+      await rmTmp(finalTmp);
+      return noop;
+    }
+    log.info("asr", `${label}: trimmed silence — head +${start.toFixed(1)}s, ${origDur.toFixed(0)}s → ${finalDur.toFixed(0)}s`);
+    return { path: finalTmp, offset: start, cleanup: () => rmTmp(finalTmp) };
   } catch (err) {
-    await rmTmp(headTmp);
+    await rmAll();
     await rmTmp(finalTmp);
     if (isAbort(err) || signal.aborted) throw err;
     log.warn("asr", `${label}: trim error (${String(err)}) — using untrimmed audio`);
