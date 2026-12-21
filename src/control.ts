@@ -22,6 +22,12 @@ interface Deps {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+/** Is the Host header a loopback name (with or without a port)? A DNS-rebinding page reaches 127.0.0.1
+ *  under its own hostname, so any other Host — including a missing one — is refused. */
+export function isLocalHost(host: string | null): boolean {
+  return host !== null && /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host);
+}
+
 async function safeJson(req: Request): Promise<Record<string, unknown>> {
   try {
     return (await req.json()) as Record<string, unknown>;
@@ -39,6 +45,10 @@ export function startControl(deps: Deps): ReturnType<typeof Bun.serve> {
     async fetch(req) {
       const { pathname } = new URL(req.url);
       const route = `${req.method} ${pathname}`;
+
+      // DNS-rebinding guard (all routes, reads included): the CSRF guard below can't stop a page whose
+      // hostname was rebound to 127.0.0.1, but that page's Host is still its own name.
+      if (!isLocalHost(req.headers.get("host"))) return json({ error: "forbidden" }, 403);
 
       // CSRF guard for state-changing routes: a browser form can POST to loopback, but it
       // can't send an application/json content-type (that forces a CORS preflight we never

@@ -151,7 +151,7 @@ murmur import stop            # ( / start )
 
 ### Control API (`http://127.0.0.1:7461`)
 
-The CLI and SwiftBar talk to this; you can too. Mutating routes (everything but `GET /status`) require a `Content-Type: application/json` header and reject any request carrying an `Origin` — a CSRF guard so a web page can't trigger recording over loopback. `curl` works with `-H 'content-type: application/json'`.
+The CLI and SwiftBar talk to this; you can too. Every request must carry a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`) or gets a 403 — a DNS-rebinding guard. Mutating routes (everything but `GET /status`) require a `Content-Type: application/json` header and reject any request carrying an `Origin` — a CSRF guard so a web page can't trigger recording over loopback. `curl` works with `-H 'content-type: application/json'`.
 
 | Method + path | Body | Effect |
 |---|---|---|
