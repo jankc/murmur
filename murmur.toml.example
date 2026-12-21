@@ -49,7 +49,7 @@ model = "mlx-community/Qwen3.8-27B-4bit"   # omlx: an MLX/HF model id (oMLX reso
 
 [vault]
 # Obsidian archiving — OFF unless root is set. Each finished summary is copied into the vault as
-#   <folder>/<YYYY-MM>/<YYYY-MM-DD HH-MM> <generated title>.md  (with YAML frontmatter).
+#   <folder>/<YYYY-MM>/<YYYY-MM-DD HH-MM-SS> <generated title>.md  (with YAML frontmatter).
 # Originals stay under meetings_base; the vault is a derived copy.
 # root = "~/Library/Mobile Documents/iCloud~md~obsidian/Documents/<Vault>"
 # folder = "Murmur"

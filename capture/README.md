@@ -9,10 +9,11 @@ host-time-aligned into a single 24 kHz mono-float WAV. No output routing, so the
 volume keys keep working. `src/recorder.ts` (`startOwnscribe`) spawns it as:
 
 ```
-ownscribe-audio capture -o <file>.oa.wav --mic --capture-mode-all
+ownscribe-audio capture -o <file>.oa.wav --mic --capture-mode-all --keep-tracks --max-duration <seconds>
 ```
 
-and stops it with SIGINT, then ffmpeg-transcodes the result to 16 kHz s16le.
+and stops it with SIGINT, then (after optional echo cancellation of the kept sys/mic tracks with
+`asr/aec.py`) ffmpeg-transcodes the result to the canonical 16 kHz mono FLAC.
 
 ## Provenance
 

@@ -1,9 +1,9 @@
 // Copy a finished summary into the Obsidian vault, organized by month, with a generated
 // title and rich YAML frontmatter:
-//   <vaultRoot>/<vaultFolder>/<YYYY-MM>/<YYYY-MM-DD HH-MM> <title>.md
+//   <vaultRoot>/<vaultFolder>/<YYYY-MM>/<YYYY-MM-DD HH-MM-SS> <title>.md
 // The originals in $MEETINGS_BASE stay the source of truth; the vault is a derived view.
-// No-op when no vault is configured. Idempotent (skips if a file with the same timestamp
-// prefix already exists). Re-throws aborts (so the worker requeues); other errors are the
+// No-op when no vault is configured. Re-archiving replaces any prior note with the same
+// timestamp prefix (the new note is written first). Re-throws aborts (so the worker requeues); other errors are the
 // caller's to log — a vault hiccup must not fail the local job.
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
