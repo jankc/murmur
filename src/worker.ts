@@ -11,6 +11,7 @@ import type { Recorder } from "./recorder.ts";
 import { PauseStore, writeCurrent, clearCurrent, readCurrent } from "./jobstate.ts";
 import { transcribe } from "./engines/asr.ts";
 import { summarize, EMPTY_MARKER } from "./engines/summary.ts";
+import { llmPreflight } from "./engines/llm.ts";
 import { archiveSummary } from "./archive.ts";
 import { EngineError, isAbort } from "./engines/errors.ts";
 import { logFailure } from "./failures.ts";
@@ -18,17 +19,21 @@ import { notify, openInFinderCmd } from "./notify.ts";
 import { log } from "./log.ts";
 
 const IDLE_POLL_MS = 5000;
+const LLM_DOWN_RETRY_MS = 60_000; // how long to wait before re-checking an unreachable LLM server
 
 export class Worker {
   private running = false;
   private current: { ac: AbortController; job: QueueItem } | null = null;
   private wakeResolve: (() => void) | null = null;
+  private llmDownNotified = false; // one banner per outage, reset when the server answers again
 
+  // llmRetryMs: wait before retrying when the LLM server is down (tests shorten it).
   constructor(
     private cfg: Config,
     private queue: Queue,
     private recorder: Recorder,
     private pause: PauseStore,
+    private llmRetryMs = LLM_DOWN_RETRY_MS,
   ) {}
 
   /** Wake the idle loop immediately (called when queue/pause/recording state changes). */
@@ -65,7 +70,7 @@ export class Worker {
         await this.wait(IDLE_POLL_MS); // defensive: don't busy-spin if the head is gone
         continue;
       }
-      await this.runOne(job);
+      if (await this.runOne(job)) await this.wait(this.llmRetryMs); // woken early by pause/stop
     }
     log.info("worker", "loop stopped");
   }
@@ -90,7 +95,8 @@ export class Worker {
     return { ...job, wavPath: fresh };
   }
 
-  private async runOne(queued: QueueItem): Promise<void> {
+  /** Returns true when the job was deferred because the LLM server is unreachable. */
+  private async runOne(queued: QueueItem): Promise<boolean> {
     const ac = new AbortController();
     const job = await this.resolveAudio(queued);
     this.current = { ac, job };
@@ -104,6 +110,23 @@ export class Worker {
       // transcript/summary existence checks — location is the state.) Every artifact path is
       // derived from the recording file the job points at — its folder is its home.
       const { folder, transcript: txt, summary: summaryPath } = artifactsFor(job.wavPath);
+      // Check the summary server BEFORE the minutes-long ASR: with it down every recording would
+      // transcribe, fail at summarize and land in failed/ (and retry-failed would redo the ASR).
+      // Keep the job queued and wait for the server instead.
+      try {
+        await llmPreflight(this.cfg, ac.signal, AbortSignal.timeout(this.cfg.processTimeoutSeconds * 1000));
+        this.llmDownNotified = false;
+      } catch (err) {
+        if (isAbort(err) || ac.signal.aborted) throw err;
+        await this.queue.requeueFront(job.basename, job.wavPath);
+        await clearCurrent(this.cfg);
+        if (!this.llmDownNotified) {
+          this.llmDownNotified = true;
+          log.warn("worker", `${job.basename}: ${String(err)} — keeping it queued until the server is back`);
+          notify(this.cfg, `${this.cfg.summaryProvider} not reachable — processing waits until it is back`);
+        }
+        return true;
+      }
       await writeCurrent(this.cfg, { basename: job.basename, stage: "transcribe", startedAt: Date.now() });
       await transcribe(this.cfg, job, ac.signal);
 
@@ -163,6 +186,7 @@ export class Worker {
     } finally {
       this.current = null;
     }
+    return false;
   }
 
   currentBasename(): string | null {
