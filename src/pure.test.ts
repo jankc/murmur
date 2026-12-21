@@ -168,6 +168,27 @@ describe("classifyTranscript (purge)", () => {
     expect(classifyTranscript("former ".repeat(80)).reason).toBe("noise");
   });
 
+  // Deterministic "realistic" speech: ~45% function words from a small set, the rest from a 600-word
+  // content vocabulary — so the WHOLE-text unique ratio collapses with length, as in real prose.
+  const speech = (n: number, seed = 1): string => {
+    const fn = "a že se to je na v i s ale tak jsme jako ne by už jak pro co si ten tady budeme můžeme když".split(" ");
+    let x = seed;
+    const rnd = () => (x = (x * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+    return Array.from({ length: n }, () => (rnd() < 0.45 ? fn[Math.floor(rnd() * fn.length)] : `slovo${Math.floor(rnd() * 600)}`)).join(" ");
+  };
+
+  test("a very long varied transcript is kept (the ratio is per window, not whole-text)", () => {
+    const long = speech(8000);
+    expect(new Set(long.split(" ")).size / 8000).toBeLessThan(0.18); // would have been noise before
+    expect(classifyTranscript(long).reason).toBeNull();
+  });
+
+  test("real speech followed by a long single-word loop is kept", () => {
+    const c = classifyTranscript(speech(600) + " " + "cast ".repeat(5000));
+    expect(c.reason).toBeNull();
+    expect(c.uniqueRatio).toBeGreaterThan(0.18);
+  });
+
   test("a normal long transcript is kept", () => {
     const real =
       "Musíme se rozhodnout jestli použijeme Postgres nebo SQLite. " +

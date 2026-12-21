@@ -24,6 +24,9 @@ export interface Classification {
 const NOISE_MIN_WORDS = 40;
 // Real speech (even rambly) sits well above this; ASR loops ("cast cast cast…") sit far below.
 const NOISE_RATIO = 0.18;
+// The ratio is measured per window: for any real text the whole-transcript ratio falls with length
+// (plain prose reaches 0.18 at ~5,000 words), so a long genuine meeting must not look like a loop.
+const NOISE_WINDOW = 300;
 
 /** Tokenize the way wordCount does (drop [HH:MM:SS] / [SPEAKER_NN] markup), then strip
  *  punctuation and lowercase so "cast," and "cast" count as one token. */
@@ -35,15 +38,29 @@ function tokens(transcript: string): string[] {
     .filter(Boolean);
 }
 
+/** Unique-word ratio per non-overlapping NOISE_WINDOW-token window; a final partial window is merged
+ *  into the previous one, and fewer than NOISE_WINDOW tokens is a single window. */
+function windowRatios(toks: string[]): number[] {
+  const ratios: number[] = [];
+  const windows = Math.max(1, Math.floor(toks.length / NOISE_WINDOW));
+  for (let i = 0; i < windows; i++) {
+    const w = toks.slice(i * NOISE_WINDOW, i === windows - 1 ? undefined : (i + 1) * NOISE_WINDOW);
+    ratios.push(w.length ? new Set(w).size / w.length : 1);
+  }
+  return ratios;
+}
+
 /** Pure, deterministic classifier. `empty` = below the LLM word gate or the summary was marked
- *  empty; `noise` = a long transcript with a tiny unique-word ratio (repetitive ASR garbage). */
+ *  empty; `noise` = a long transcript whose every 300-token window has a tiny unique-word ratio
+ *  (repetitive ASR garbage). */
 export function classifyTranscript(transcript: string, summaryText = ""): Classification {
   const words = wordCount(transcript);
   if (summaryText.includes(EMPTY_MARKER) || words < MIN_WORDS) {
     return { reason: "empty", words, uniqueRatio: 1 };
   }
   const toks = tokens(transcript);
-  const uniqueRatio = toks.length ? new Set(toks).size / toks.length : 1;
+  // The maximum window ratio decides: noise only when EVERY window is repetitive.
+  const uniqueRatio = Math.max(...windowRatios(toks));
   if (toks.length >= NOISE_MIN_WORDS && uniqueRatio < NOISE_RATIO) {
     return { reason: "noise", words, uniqueRatio };
   }
@@ -134,7 +151,7 @@ export async function purge(cfg: Config, apply: boolean): Promise<void> {
   }
   let pathCount = 0;
   for (const it of items) {
-    const tag = it.reason === "empty" ? "empty" : `noise (unique-word ratio ${it.uniqueRatio.toFixed(2)})`;
+    const tag = it.reason === "empty" ? "empty" : `noise (unique-word ratio ≤ ${it.uniqueRatio.toFixed(2)} in every ${NOISE_WINDOW}-word window)`;
     console.log(`\n${it.base}  —  ${tag}, ${it.words} words`);
     console.log(`  ${apply ? "delete" : "would delete"}: ${it.folder}/  (recording folder)`);
     pathCount++;
