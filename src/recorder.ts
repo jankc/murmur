@@ -186,13 +186,14 @@ export class MeetingRecorder implements Recorder {
     }
     if (st.stoppingPid && alive(st.stoppingPid)) return { ok: false, message: "already stopping" };
     this.writeState({ ...st, stoppingPid: process.pid });
-    // SIGINT lets ffmpeg finalize its WAV; ownscribe-audio merges its two tracks on SIGINT,
-    // which can take a few seconds — so wait generously (we break the instant it exits; only
-    // a truly hung process hits the cap).
+    // SIGINT lets ffmpeg finalize its WAV; ownscribe-audio merges its two tracks on SIGINT, which
+    // takes seconds to minutes on a long meeting — so wait generously (we break the instant it
+    // exits; only a truly hung process hits the cap). The pid stays alive until the merge is done,
+    // so killing early would cut it mid-merge.
     for (const p of st.parts) {
       try { process.kill(p.pid, "SIGINT"); } catch {}
     }
-    for (let i = 0; i < 600 && st.parts.some((p) => alive(p.pid)); i++) await sleep(100); // ~60s cap
+    for (let i = 0; i < 3000 && st.parts.some((p) => alive(p.pid)); i++) await sleep(100); // ~5 min cap
     for (const p of st.parts) if (alive(p.pid)) { try { process.kill(p.pid, "SIGKILL"); } catch {} }
 
     let result: FinalizeResult;
@@ -281,13 +282,20 @@ export class MeetingRecorder implements Recorder {
    *  raw capture for the caller to retry. */
   private async finalizeState(st: RecordingState): Promise<FinalizeResult> {
     const capture = st.parts[0]?.file;
-    if (st.backend === "ownscribe" && capture && !nonEmpty(capture)) await this.recoverTracks(st, capture);
-    if (!capture || !nonEmpty(capture)) {
-      // Recovery failed but the tracks are there: they're the only copy — keep them, retry.
-      if (st.backend === "ownscribe" && capture && TMP_TRACKS.some((t) => nonEmpty(`${capture}.${t}.tmp.wav`))) {
-        log.error("recorder", `${st.base}: track recovery failed — kept ${capture}.*.tmp.wav for retry`);
-        return { status: "failed" };
+    if (st.backend === "ownscribe" && capture) {
+      // ownscribe removes the .tmp.wav tracks only after its merge completes, so leftover tracks next
+      // to a non-empty capture mean the merge died midway: that capture is truncated — rebuild it.
+      const unmerged = TMP_TRACKS.some((t) => nonEmpty(`${capture}.${t}.tmp.wav`));
+      if (unmerged || !nonEmpty(capture)) {
+        if (unmerged && nonEmpty(capture)) log.warn("recorder", `${st.base}: capture is a partial merge — rebuilding it from the tracks`);
+        if (!(await this.recoverTracks(st, capture)) && unmerged) {
+          // Recovery failed but the tracks are there: they're the only complete copy — keep them, retry.
+          log.error("recorder", `${st.base}: track recovery failed — kept ${capture}.*.tmp.wav for retry`);
+          return { status: "failed" };
+        }
       }
+    }
+    if (!capture || !nonEmpty(capture)) {
       log.warn("recorder", `${st.base}: no audio captured`);
       this.cleanupTemps(st);
       return { status: "empty" };
@@ -329,23 +337,25 @@ export class MeetingRecorder implements Recorder {
    *  .tmp.wav files, whose WAV headers were never finalized. Rebuild what a clean stop leaves —
    *  24 kHz mono float .sys.wav/.mic.wav (aec.py's input contract; the live mic track is 48 kHz)
    *  plus a plain mix as the capture (the fallback when aec fails). Never throws; on failure the
-   *  capture stays absent and the caller keeps the tracks for a retry. */
-  private async recoverTracks(st: RecordingState, capture: string): Promise<void> {
+   *  capture stays absent (or, for a partial merge, untouched) and the caller keeps the tracks for a
+   *  retry. Returns whether the capture was rebuilt. */
+  private async recoverTracks(st: RecordingState, capture: string): Promise<boolean> {
     const tracks = TMP_TRACKS.filter((t) => nonEmpty(`${capture}.${t}.tmp.wav`));
-    if (tracks.length === 0) return;
+    if (tracks.length === 0) return false;
     log.warn("recorder", `${st.base}: capture died before merging — recovering ${tracks.join("+")} track(s)`);
     for (const t of tracks) {
       const src = `${capture}.${t}.tmp.wav`;
       // -ignore_length: the header's data size is stale — read to EOF.
-      if (!(await ffmpeg(this.cfg, ["-ignore_length", "1", "-i", src, "-ac", "1", "-ar", "24000", "-c:a", "pcm_f32le", `${capture}.${t}.wav`], src))) return;
+      if (!(await ffmpeg(this.cfg, ["-ignore_length", "1", "-i", src, "-ac", "1", "-ar", "24000", "-c:a", "pcm_f32le", `${capture}.${t}.wav`], src))) return false;
     }
     const inputs = tracks.flatMap((t) => ["-i", `${capture}.${t}.wav`]);
     const mix = tracks.length > 1 ? ["-filter_complex", `amix=inputs=${tracks.length}`] : [];
     if (await ffmpeg(this.cfg, [...inputs, ...mix, "-c:a", "pcm_f32le", capture], capture)) {
       log.info("recorder", `${st.base}: recovered capture from ${tracks.join("+")} track(s)`);
-    } else {
-      rmSync(capture, { force: true }); // never let a half-written mix pass as the capture
+      return true;
     }
+    rmSync(capture, { force: true }); // never let a half-written mix pass as the capture
+    return false;
   }
 
   /** ownscribe only: if --keep-tracks produced separate sys/mic tracks, run asr/aec.py to

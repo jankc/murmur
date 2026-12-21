@@ -159,3 +159,44 @@ test("a failed sweep finalize releases its stoppingPid claim; start() then gives
   expect(res.message).toContain("murmur doctor");
   expect(existsSync(capture)).toBe(true);
 });
+
+test("ownscribe merge died midway: a partial .oa.wav next to its tracks is rebuilt from the tracks, which are cleaned only after success", async () => {
+  const name = "meeting-2026-12-05_09-00-00";
+  const capture = join(cfg.paths.partialDir, `${name}.oa.wav`);
+  Bun.spawnSync(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.5", capture]); // the truncated merge
+  staleTrack(`${capture}.sys.tmp.wav`, 24000);
+  staleTrack(`${capture}.mic.tmp.wav`, 48000);
+  writeFileSync(cfg.paths.recordingState, JSON.stringify({ backend: "ownscribe", base: name, startedAt: Date.now(), parts: [{ pid: 2 ** 22 + 1, file: capture }] }));
+
+  const out = await new MeetingRecorder(cfg).finalizeOrphans();
+
+  expect(out).toBe(join(cfg.paths.inboxDir, name, "recording.flac"));
+  expect(seconds(out!)).toBeGreaterThan(2.9); // the tracks' 3 s, not the partial's 0.5 s
+  expect(readdirSync(cfg.paths.partialDir)).toEqual([]);
+});
+
+test("ownscribe partial merge whose tracks cannot be recovered keeps everything and reports failed", async () => {
+  const name = "meeting-2026-12-06_09-00-00";
+  const capture = join(cfg.paths.partialDir, `${name}.oa.wav`);
+  writeFileSync(capture, "partial");
+  writeFileSync(`${capture}.mic.tmp.wav`, "not audio");
+  writeFileSync(cfg.paths.recordingState, JSON.stringify({ backend: "ownscribe", base: name, startedAt: Date.now(), parts: [{ pid: 2 ** 22 + 1, file: capture }] }));
+
+  expect(await new MeetingRecorder(cfg).finalizeOrphans()).toBeNull();
+
+  expect(readFileSync(capture, "utf8")).toBe("partial");
+  expect(existsSync(`${capture}.mic.tmp.wav`)).toBe(true);
+  expect(existsSync(cfg.paths.recordingState)).toBe(true);
+});
+
+test("a normally merged ownscribe capture (no .tmp.wav tracks) finalizes as before", async () => {
+  const name = "meeting-2026-12-07_09-00-00";
+  const capture = join(cfg.paths.partialDir, `${name}.oa.wav`);
+  Bun.spawnSync(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", capture]);
+  writeFileSync(cfg.paths.recordingState, JSON.stringify({ backend: "ownscribe", base: name, startedAt: Date.now(), parts: [{ pid: 2 ** 22 + 1, file: capture }] }));
+
+  const out = await new MeetingRecorder(cfg).finalizeOrphans();
+
+  expect(seconds(out!)).toBeGreaterThan(0.9);
+  expect(readdirSync(cfg.paths.partialDir)).toEqual([]);
+});
