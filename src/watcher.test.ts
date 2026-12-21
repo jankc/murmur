@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildPaths } from "./paths.ts";
-import { startWatcher, type WatcherHandle } from "./watcher.ts";
+import { EMPTY_WARN_MS, emptyTooLong, startWatcher, type WatcherHandle } from "./watcher.ts";
 import { sleep } from "./util.ts";
 import type { Config } from "./config.ts";
 
@@ -86,4 +86,10 @@ describe("watcher boot reconcile", () => {
     const a = await makeRecording("meeting-1");
     expect(await collectReconcile(1)).toEqual([a]);
   }, 15000);
+});
+
+test("emptyTooLong: reports only once a file has stayed empty for EMPTY_WARN_MS", () => {
+  expect(emptyTooLong(null, 10_000_000)).toBe(false); // not empty
+  expect(emptyTooLong(1000, 1000 + EMPTY_WARN_MS - 1)).toBe(false);
+  expect(emptyTooLong(1000, 1000 + EMPTY_WARN_MS)).toBe(true);
 });

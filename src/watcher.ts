@@ -18,11 +18,20 @@ import type { Config } from "./config.ts";
 import { folderAudioRanked } from "./recordings.ts";
 import { sleep } from "./util.ts";
 import { log } from "./log.ts";
+import { notify } from "./notify.ts";
 
 // Stability poll: re-probe the folder every POLL_MS, and give a folder that has no audio yet
 // MAX_MISSES polls for one to land before giving up on it.
 const POLL_MS = 2000;
 const MAX_MISSES = 15;
+// A leading audio file that stays 0 bytes this long gets reported once (an evicted iCloud file may
+// still materialize, so polling continues).
+export const EMPTY_WARN_MS = 3 * 60_000;
+
+/** True once a file first seen empty at `emptySince` (epoch ms; null = not empty) has stayed so for EMPTY_WARN_MS. */
+export function emptyTooLong(emptySince: number | null, now: number): boolean {
+  return emptySince !== null && now - emptySince >= EMPTY_WARN_MS;
+}
 
 export interface WatcherHandle {
   close(): void;
@@ -35,7 +44,7 @@ export function startWatcher(cfg: Config, onStable: (wav: string) => void): Watc
   const schedule = (folder: string) => {
     const existing = pending.get(folder);
     if (existing) clearTimeout(existing);
-    pending.set(folder, setTimeout(() => void debounceStable(folder, pending, onStable), 1000));
+    pending.set(folder, setTimeout(() => void debounceStable(cfg, folder, pending, onStable), 1000));
   };
 
   void reconcile(cfg, schedule);
@@ -57,6 +66,7 @@ export function startWatcher(cfg: Config, onStable: (wav: string) => void): Watc
 }
 
 async function debounceStable(
+  cfg: Config,
   folder: string,
   pending: Map<string, ReturnType<typeof setTimeout>>,
   onStable: (wav: string) => void,
@@ -65,6 +75,8 @@ async function debounceStable(
   let prevPath: string | null = null;
   let misses = 0;
   let rec: string | null = null;
+  let emptySince: number | null = null;
+  let emptyWarned = false;
   for (;;) {
     // Newest audio wins, and we take it from the ranked list rather than via folderAudio() so this
     // 2s poll doesn't repeat folderAudio's "ignoring stale sibling" warning — that log belongs to
@@ -99,8 +111,15 @@ async function debounceStable(
     if (rec !== prevPath) {
       prevPath = rec;
       prev = -1;
+      emptySince = null;
     }
     const size = Bun.file(rec).size;
+    emptySince = size === 0 ? (emptySince ?? Date.now()) : null;
+    if (!emptyWarned && emptyTooLong(emptySince, Date.now())) {
+      emptyWarned = true;
+      log.warn("watcher", `${basename(folder)}: audio file is still empty after ${EMPTY_WARN_MS / 1000}s — still waiting for it`);
+      notify(cfg, `${basename(folder)}: audio file is still empty — waiting`);
+    }
     if (size > 0 && size === prev) break; // producer done writing
     prev = size;
     await sleep(POLL_MS);
