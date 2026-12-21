@@ -191,8 +191,10 @@ async function reprocessInline(wav: string): Promise<void> {
   const weHold = prior === "none"; // never clobber a pause the user set themselves
   const restore = () => (weHold ? daemonPost("/resume").then(() => {}, () => {}) : Promise.resolve());
 
-  const onSigint = () => void restore().finally(() => process.exit(130));
-  process.once("SIGINT", onSigint);
+  // Also SIGTERM/SIGHUP (kill, closed terminal): a leftover soft pause would stall the daemon's queue.
+  const exitCodes = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 } as const;
+  const handlers = Object.entries(exitCodes).map(([sig, code]) => [sig, () => void restore().finally(() => process.exit(code))] as const);
+  for (const [sig, h] of handlers) process.once(sig, h);
   try {
     if (weHold) await daemonPost("/pause", { mode: "soft" }).catch(() => {});
     let announced = false;
@@ -213,7 +215,7 @@ async function reprocessInline(wav: string): Promise<void> {
     }
     await runAndReport(fresh);
   } finally {
-    process.removeListener("SIGINT", onSigint);
+    for (const [sig, h] of handlers) process.removeListener(sig, h);
     await restore();
   }
 }
