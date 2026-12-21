@@ -46,6 +46,14 @@ describe("locate", () => {
   test("returns null when the recording does not exist", async () => {
     expect(await locate(cfg, "meeting-nope")).toBeNull();
   });
+
+  test("matches the basename literally in processed/ — brackets are found, `*` is not a wildcard", async () => {
+    const folder = await makeRecording(join(cfg.paths.processedDir, "2026-06"), "Team sync [1on1]");
+    await makeRecording(join(cfg.paths.processedDir, "2026-06"), STAMP);
+    expect(await locate(cfg, "Team sync [1on1]")).toBe(folder);
+    expect(await locate(cfg, "*")).toBeNull();
+    expect(await locate(cfg, "Team sync 1")).toBeNull(); // the old glob's [1on1] character class
+  });
 });
 
 describe("resolveWav", () => {

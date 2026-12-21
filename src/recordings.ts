@@ -13,7 +13,7 @@ import { isRecordingFile, stripAudioExt } from "./paths.ts";
 import { monthOf } from "./stamp.ts";
 import { log } from "./log.ts";
 
-/** True if `p` exists and is a directory (sync stat — cheap, used inside the async locate glob). */
+/** True if `p` exists and is a directory (sync stat — cheap, used inside the async locate scan). */
 function isDir(p: string): boolean {
   try {
     return statSync(p).isDirectory();
@@ -29,12 +29,12 @@ export async function locate(cfg: Config, base: string): Promise<string | null> 
     const folder = join(dir, base);
     if (isDir(folder)) return folder;
   }
-  // processed/ is partitioned by month — glob for the <base>/ folder. The dir may not exist yet
-  // (a fresh base, or `murmur import` before the daemon's first run) — treat that as "not there".
+  // processed/ is partitioned by month — check each month dir for <base>/ (a plain existence check,
+  // not a glob: a name like `Team sync [1on1]` or `*` must match literally). The dir may not exist
+  // yet (a fresh base, or `murmur import` before the daemon's first run) — treat that as "not there".
   try {
-    const glob = new Bun.Glob(`*/${base}`);
-    for await (const rel of glob.scan({ cwd: cfg.paths.processedDir, onlyFiles: false })) {
-      const folder = join(cfg.paths.processedDir, rel);
+    for (const month of await readdir(cfg.paths.processedDir)) {
+      const folder = join(cfg.paths.processedDir, month, base);
       if (isDir(folder)) return folder;
     }
   } catch {
