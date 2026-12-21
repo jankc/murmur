@@ -2,7 +2,7 @@
 // against the allow/ignore lists, and the non-timing nudge guards. No subprocess/notify — these are
 // the decision functions the MeetingWatcher orchestrates.
 import { test, expect, describe } from "bun:test";
-import { parseWatchLine, isMeetingEdge, shouldNudge, autoStopStep, MeetingWatcher, type AutoStopState } from "./meetwatch.ts";
+import { parseWatchLine, isMeetingEdge, shouldNudge, isHealthyRun, autoStopStep, MeetingWatcher, type AutoStopState } from "./meetwatch.ts";
 import type { Config } from "./config.ts";
 import type { Recorder } from "./recorder.ts";
 
@@ -141,6 +141,15 @@ describe("autoStopStep", () => {
     const owners = [VOICEINK, "com.microsoft.teams2.modulehost"];
     const meetingOwner = owners.some((o) => ALLOW.some((a) => o === a || o.startsWith(a + ".")));
     expect(step({ armed: true, misses: 2 }, meetingOwner)).toEqual({ state: { armed: true, misses: 0 }, stop: false });
+  });
+});
+
+describe("isHealthyRun", () => {
+  test("a helper that exits at once without output is unhealthy; one that produced a line or ran 10 s is healthy", () => {
+    expect(isHealthyRun(50, 0)).toBe(false);
+    expect(isHealthyRun(9_999, 0)).toBe(false);
+    expect(isHealthyRun(50, 1)).toBe(true);
+    expect(isHealthyRun(10_000, 0)).toBe(true);
   });
 });
 

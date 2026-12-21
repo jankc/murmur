@@ -69,6 +69,12 @@ export function shouldNudge(args: {
   return true;
 }
 
+/** Did a sensor run look healthy (so the respawn backoff may reset)? One that exits at once without
+ *  a single parsed line is a broken helper — it keeps the grown backoff instead of respawning every 1 s. */
+export function isHealthyRun(ranMs: number, lines: number): boolean {
+  return lines > 0 || ranMs >= 10_000;
+}
+
 export type AutoStopState = { armed: boolean; misses: number };
 
 /** One step of the auto-stop countdown, per `owners` line (mur004). `meetingOwner` = some owner
@@ -135,9 +141,10 @@ export class MeetingWatcher {
   private async runLoop(): Promise<void> {
     let backoffMs = 1000;
     while (!this.stopped) {
+      const startedAt = Date.now();
       try {
-        await this.runOnce();
-        backoffMs = 1000; // clean read → reset backoff
+        const lines = await this.runOnce();
+        if (isHealthyRun(Date.now() - startedAt, lines)) backoffMs = 1000; // it ran → reset backoff
       } catch (err) {
         log.warn("meetwatch", `watch-mic error: ${String(err)}`);
       }
@@ -149,8 +156,8 @@ export class MeetingWatcher {
     }
   }
 
-  /** Spawn one sensor process and consume its stdout until it exits. */
-  private async runOnce(): Promise<void> {
+  /** Spawn one sensor process and consume its stdout until it exits; returns how many lines parsed. */
+  private async runOnce(): Promise<number> {
     const proc = Bun.spawn([this.cfg.ownscribeBin, "watch-mic"], {
       stdin: "ignore",
       stdout: "pipe",
@@ -160,6 +167,7 @@ export class MeetingWatcher {
     this.proc = proc;
     const decoder = new TextDecoder();
     let buf = "";
+    let lines = 0;
     for await (const chunk of proc.stdout) {
       buf += decoder.decode(chunk, { stream: true });
       let nl: number;
@@ -167,10 +175,11 @@ export class MeetingWatcher {
         const line = buf.slice(0, nl);
         buf = buf.slice(nl + 1);
         const edge = parseWatchLine(line);
-        if (edge) this.onEdge(edge);
+        if (edge) { lines++; this.onEdge(edge); }
       }
     }
     await proc.exited;
+    return lines;
   }
 
   private onEdge(edge: MicEdge): void {
