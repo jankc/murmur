@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Config } from "./config.ts";
@@ -12,7 +12,11 @@ let cfg: Config;
 beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), "murmur-recorder-"));
   // pythonBin=false → aec.py "fails" → exercises the plain-mix fallback without the asr venv.
-  cfg = { paths: buildPaths(base), repoDir: base, pythonBin: "/usr/bin/false", childPath: process.env.PATH } as unknown as Config;
+  // childPath has ffmpeg/ffprobe but no terminal-notifier, so recovery/failure banners don't pop up during `bun test`.
+  const bin = join(base, "bin");
+  mkdirSync(bin);
+  for (const t of ["ffmpeg", "ffprobe"]) symlinkSync(Bun.which(t)!, join(bin, t));
+  cfg = { paths: buildPaths(base), repoDir: base, pythonBin: "/usr/bin/false", childPath: bin } as unknown as Config;
   mkdirSync(cfg.paths.partialDir, { recursive: true });
   mkdirSync(join(base, "state"), { recursive: true });
 });
@@ -89,4 +93,31 @@ test("context.md saved into the stage folder by `record --context` survives fina
   expect(out).toBe(join(cfg.paths.inboxDir, name, "recording.flac"));
   expect(readFileSync(join(cfg.paths.inboxDir, name, "context.md"), "utf8")).toBe("weekly sync with Acme");
   expect(seconds(out!)).toBeGreaterThan(0.9); // real audio, not the stale placeholder
+});
+
+test("start() with a capture that exits immediately fails and leaves no state file", async () => {
+  const bin = join(base, "dead-ownscribe");
+  writeFileSync(bin, "#!/bin/sh\nexit 1\n");
+  chmodSync(bin, 0o755);
+  const c = { ...cfg, recordBackend: "ownscribe", ownscribeBin: bin, maxDurationSeconds: 60, meetingsBase: base } as unknown as Config;
+
+  const res = await new MeetingRecorder(c, 300).start();
+
+  expect(res.ok).toBe(false);
+  expect(res.message).toContain("murmur doctor");
+  expect(existsSync(cfg.paths.recordingState)).toBe(false);
+});
+
+test("a failed recovery in the orphan sweep is flagged once (failNotified) and keeps its state for the retry", async () => {
+  const name = "meeting-2026-12-02_09-00-00";
+  const capture = join(cfg.paths.partialDir, `${name}.oa.wav`);
+  writeFileSync(capture, "not audio"); // non-empty but untranscodable → finalize "failed"
+  writeFileSync(cfg.paths.recordingState, JSON.stringify({ backend: "ownscribe", base: name, startedAt: Date.now(), parts: [{ pid: 2 ** 22 + 1, file: capture }] }));
+
+  const rec = new MeetingRecorder(cfg);
+  await rec.finalizeOrphans();
+  expect(JSON.parse(readFileSync(cfg.paths.recordingState, "utf8")).failNotified).toBe(true);
+  expect(existsSync(capture)).toBe(true);
+  await rec.finalizeOrphans(); // the retry keeps the flag, so it does not notify again
+  expect(JSON.parse(readFileSync(cfg.paths.recordingState, "utf8")).failNotified).toBe(true);
 });

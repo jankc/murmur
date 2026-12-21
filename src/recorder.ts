@@ -57,6 +57,8 @@ interface RecordingState {
   // Set by stop() while it finalizes: the daemon's orphan sweep sees the capture pids dead and
   // would otherwise finalize the same recording concurrently (two aec.py runs, a losing ffmpeg).
   stoppingPid?: number;
+  // Set once the orphan sweep has told the user a finalize failed, so its 10 s retries stay quiet.
+  failNotified?: boolean;
 }
 
 // Outcome of finalizing a capture. "failed" means audio WAS captured but encode/rename failed:
@@ -69,7 +71,8 @@ type FinalizeResult =
   | { status: "failed" }; // recoverable failure — keep state + raw for a retry
 
 export class MeetingRecorder implements Recorder {
-  constructor(private cfg: Config) {}
+  // startCheckMs: how long start() waits before checking the capture is still alive (tests shorten it).
+  constructor(private cfg: Config, private startCheckMs = 1000) {}
   // Finalize can take minutes (aec.py on a 2 h capture) while the daemon sweeps every 10 s;
   // without this guard each sweep spawned another aec.py on the same recording (37× → OOM).
   private finalizing: Promise<string | null> | null = null;
@@ -110,6 +113,19 @@ export class MeetingRecorder implements Recorder {
       return { ok: false, message: `could not start recording: ${String(err)}` };
     }
     this.writeState(state);
+    // A capture that dies at once (e.g. a lost mic/screen permission) still yields a pid, so check
+    // it survived before announcing success; otherwise finalize what little exists and report.
+    await sleep(this.startCheckMs);
+    if (!this.isRecording()) {
+      // stoppingPid keeps the daemon's orphan sweep off the recording while we finalize it.
+      this.writeState({ ...state, stoppingPid: process.pid });
+      const result = await this.finalizeState(state).catch((): FinalizeResult => ({ status: "failed" }));
+      if (result.status === "failed") this.writeState({ ...state, failNotified: true }); // raw kept → the sweep retries, quietly
+      else this.clearState();
+      notify(this.cfg, "Recording failed to start — see murmur doctor");
+      log.error("recorder", `capture [${state.backend}] exited right after start — see logs/${base}.log`);
+      return { ok: false, message: "recording failed to start: the capture process exited immediately — run `murmur doctor`" };
+    }
     const capture = state.parts[0]!.file;
     notify(this.cfg, "Meeting recording started");
     log.info("recorder", `recording [${state.backend}] → ${capture}`);
@@ -229,6 +245,12 @@ export class MeetingRecorder implements Recorder {
       log.info("recorder", `recovering interrupted recording ${st.base}`);
       const result = await this.finalizeState(st);
       if (result.status !== "failed") this.clearState(); // keep state to retry a failed finalize
+      if (result.status === "moved") notify(this.cfg, `Recording stopped unexpectedly — saved ${st.base}`);
+      else if (result.status === "empty") notify(this.cfg, "Recording stopped unexpectedly — no audio captured");
+      else if (!st.failNotified) {
+        notify(this.cfg, `Recording ${st.base} could not be finalized — will retry`);
+        this.writeState({ ...st, failNotified: true });
+      }
       return result.status === "moved" ? result.path : null;
     }
     // No active recording: transcode any stray raw capture left in .partial/ (defensive).
