@@ -97,10 +97,14 @@ export class MeetingRecorder implements Recorder {
       return { ok: false, message: "previous recording is still finalizing" };
     }
     await this.finalizeOrphans(); // clear any crashed/stale recording first
-    // A failed finalize keeps its state for the sweep to retry: overwriting it would strand the raw capture.
-    if (this.readState()) {
-      notify(this.cfg, "Previous recording could not be finalized — see logs");
-      return { ok: false, message: "previous recording could not be finalized — see logs" };
+    // A finalize that keeps failing must not block every future meeting: give up on retrying it and
+    // record anyway. Its raw capture stays in .partial/ (nothing deletes it) for a manual recovery.
+    const stuck = this.readState();
+    if (stuck) {
+      const raw = stuck.parts.map((p) => p.file).join(", ");
+      log.error("recorder", `${stuck.base}: could not be finalized — giving up retries; raw capture kept: ${raw}`);
+      notify(this.cfg, `Recording ${stuck.base} could not be finalized — raw kept in .partial/`);
+      this.clearState();
     }
 
     const ts = stamp(new Date());

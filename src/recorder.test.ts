@@ -140,21 +140,22 @@ test("the orphan sweep leaves a recording alone while another live process holds
   }
 });
 
-test("a failed sweep finalize releases its stoppingPid claim; start() then refuses and leaves the state untouched", async () => {
+test("a failed sweep finalize releases its stoppingPid claim; start() then gives up on it and records anyway, keeping its raw capture", async () => {
   const name = "meeting-2026-12-04_09-00-00";
   const capture = join(cfg.paths.partialDir, `${name}.oa.wav`);
   writeFileSync(capture, "not audio"); // untranscodable → finalize "failed"
   writeFileSync(cfg.paths.recordingState, JSON.stringify({ backend: "ownscribe", base: name, startedAt: Date.now(), parts: [{ pid: 2 ** 22 + 1, file: capture }] }));
 
-  const rec = new MeetingRecorder(cfg);
-  await rec.finalizeOrphans();
-  const kept = readFileSync(cfg.paths.recordingState, "utf8");
-  expect(JSON.parse(kept).stoppingPid).toBeUndefined();
+  await new MeetingRecorder(cfg).finalizeOrphans();
+  expect(JSON.parse(readFileSync(cfg.paths.recordingState, "utf8")).stoppingPid).toBeUndefined();
 
-  const res = await rec.start();
+  // The new capture exits at once, so start() still fails, but for the NEW recording, not the stuck one.
+  const bin = join(base, "dead-ownscribe");
+  writeFileSync(bin, "#!/bin/sh\nexit 1\n");
+  chmodSync(bin, 0o755);
+  const c = { ...cfg, recordBackend: "ownscribe", ownscribeBin: bin, maxDurationSeconds: 60, meetingsBase: base } as unknown as Config;
+  const res = await new MeetingRecorder(c, 300).start();
 
-  expect(res.ok).toBe(false);
-  expect(res.message).toContain("could not be finalized");
-  expect(readFileSync(cfg.paths.recordingState, "utf8")).toBe(kept);
+  expect(res.message).toContain("murmur doctor");
   expect(existsSync(capture)).toBe(true);
 });
