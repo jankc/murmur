@@ -257,11 +257,12 @@ export class MeetingRecorder implements Recorder {
     // inbox/ is, by construction, complete. Encode runs only once the capture is complete.
     const stageFolder = recordingFolder(this.cfg.paths.partialDir, st.base);
     const stageFlac = join(stageFolder, CANONICAL_RECORDING);
-    rmSync(stageFolder, { recursive: true, force: true }); // clear any stale staging folder
+    // Clear only a stale flac: `murmur record --context` saved context.md into this very folder.
+    rmSync(stageFlac, { force: true });
     mkdirSync(stageFolder, { recursive: true });
     const source = st.backend === "ownscribe" ? await this.cancelEcho(st, capture) : capture;
     if (!(await transcodeToFlac16k(this.cfg, source, stageFlac))) {
-      rmSync(stageFolder, { recursive: true, force: true });
+      rmSync(stageFlac, { force: true }); // partial flac only — keep context.md
       // Keep the raw capture (and, via the caller, the state) so finalize retries — never lose
       // the only copy of the meeting on a transient ffmpeg hiccup. No cleanupTemps here.
       log.error("recorder", `${st.base}: transcode failed — kept raw capture ${capture} for retry; manual: ffmpeg -i "${capture}" -ac 1 -ar 16000 -c:a flac "<out>.flac"`);
@@ -273,10 +274,10 @@ export class MeetingRecorder implements Recorder {
       renameSync(stageFolder, dest); // atomic folder publish within the same filesystem
       log.info("recorder", `finalized → inbox/${st.base}/`);
     } catch (err) {
-      // Drop the staged folder but keep the raw capture + state: a retry re-encodes from the raw,
-      // so an inbox rename failure can't strand the recording (esp. ownscribe's .oa.wav, which
-      // the stray-recovery path doesn't pick up).
-      rmSync(stageFolder, { recursive: true, force: true });
+      // Drop the staged flac (not context.md) but keep the raw capture + state: a retry re-encodes
+      // from the raw, so an inbox rename failure can't strand the recording (esp. ownscribe's
+      // .oa.wav, which the stray-recovery path doesn't pick up).
+      rmSync(stageFlac, { force: true });
       log.error("recorder", `${st.base}: inbox rename failed — kept raw capture for retry: ${String(err)}`);
       return { status: "failed" };
     }
@@ -361,9 +362,9 @@ export class MeetingRecorder implements Recorder {
         // the normal finalize path) — the watcher only sees a complete folder.
         const stageFolder = recordingFolder(dir, base);
         const stageFlac = join(stageFolder, CANONICAL_RECORDING);
-        rmSync(stageFolder, { recursive: true, force: true });
+        rmSync(stageFlac, { force: true }); // flac only — keep a saved context.md
         mkdirSync(stageFolder, { recursive: true });
-        if (!(await transcodeToFlac16k(this.cfg, src, stageFlac))) { rmSync(stageFolder, { recursive: true, force: true }); continue; }
+        if (!(await transcodeToFlac16k(this.cfg, src, stageFlac))) { rmSync(stageFlac, { force: true }); continue; }
         const dest = recordingFolder(this.cfg.paths.inboxDir, base);
         mkdirSync(this.cfg.paths.inboxDir, { recursive: true });
         renameSync(stageFolder, dest);

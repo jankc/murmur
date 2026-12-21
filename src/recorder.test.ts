@@ -73,3 +73,20 @@ test("orphan sweep leaves a recording alone while a live stop() is finalizing it
   writeFileSync(cfg.paths.recordingState, JSON.stringify({ ...state, stoppingPid: 2 ** 22 + 1 }));
   expect(await new MeetingRecorder(cfg).finalizeOrphans()).toBe(join(cfg.paths.inboxDir, name, "recording.flac"));
 });
+
+test("context.md saved into the stage folder by `record --context` survives finalize into inbox/<base>/", async () => {
+  const name = "meeting-2026-12-01_09-00-00";
+  const capture = join(cfg.paths.partialDir, `${name}.oa.wav`);
+  Bun.spawnSync(["ffmpeg", "-y", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", capture]);
+  const stage = join(cfg.paths.partialDir, name);
+  mkdirSync(stage, { recursive: true });
+  writeFileSync(join(stage, "context.md"), "weekly sync with Acme");
+  writeFileSync(join(stage, "recording.flac"), "stale"); // a stale encode must still be replaced
+  writeFileSync(cfg.paths.recordingState, JSON.stringify({ backend: "ownscribe", base: name, startedAt: Date.now(), parts: [{ pid: 2 ** 22 + 1, file: capture }] }));
+
+  const out = await new MeetingRecorder(cfg).finalizeOrphans();
+
+  expect(out).toBe(join(cfg.paths.inboxDir, name, "recording.flac"));
+  expect(readFileSync(join(cfg.paths.inboxDir, name, "context.md"), "utf8")).toBe("weekly sync with Acme");
+  expect(seconds(out!)).toBeGreaterThan(0.9); // real audio, not the stale placeholder
+});
