@@ -97,6 +97,11 @@ export class MeetingRecorder implements Recorder {
       return { ok: false, message: "previous recording is still finalizing" };
     }
     await this.finalizeOrphans(); // clear any crashed/stale recording first
+    // A failed finalize keeps its state for the sweep to retry: overwriting it would strand the raw capture.
+    if (this.readState()) {
+      notify(this.cfg, "Previous recording could not be finalized — see logs");
+      return { ok: false, message: "previous recording could not be finalized — see logs" };
+    }
 
     const ts = stamp(new Date());
     const base = `meeting-${ts}`;
@@ -243,8 +248,17 @@ export class MeetingRecorder implements Recorder {
       }
       if (st.stoppingPid && alive(st.stoppingPid)) return null; // a stop() is finalizing it
       log.info("recorder", `recovering interrupted recording ${st.base}`);
-      const result = await this.finalizeState(st);
-      if (result.status !== "failed") this.clearState(); // keep state to retry a failed finalize
+      // Claim it like stop() does: a CLI stop()/start() in another process only guards on stoppingPid.
+      this.writeState({ ...st, stoppingPid: process.pid });
+      let result: FinalizeResult;
+      try {
+        result = await this.finalizeState(st);
+      } catch (err) {
+        this.writeState(st); // release the claim so a later sweep can retry
+        throw err;
+      }
+      if (result.status !== "failed") this.clearState();
+      else this.writeState(st); // keep state to retry a failed finalize, claim released
       if (result.status === "moved") notify(this.cfg, `Recording stopped unexpectedly — saved ${st.base}`);
       else if (result.status === "empty") notify(this.cfg, "Recording stopped unexpectedly — no audio captured");
       else if (!st.failNotified) {

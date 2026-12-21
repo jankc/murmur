@@ -121,3 +121,40 @@ test("a failed recovery in the orphan sweep is flagged once (failNotified) and k
   await rec.finalizeOrphans(); // the retry keeps the flag, so it does not notify again
   expect(JSON.parse(readFileSync(cfg.paths.recordingState, "utf8")).failNotified).toBe(true);
 });
+
+test("the orphan sweep leaves a recording alone while another live process holds the stoppingPid claim", async () => {
+  const name = "meeting-2026-12-03_09-00-00";
+  const capture = join(cfg.paths.partialDir, `${name}.oa.wav`);
+  writeFileSync(capture, "not audio");
+  const other = Bun.spawn(["sleep", "30"]);
+  try {
+    const state = JSON.stringify({ backend: "ownscribe", base: name, startedAt: Date.now(), parts: [{ pid: 2 ** 22 + 1, file: capture }], stoppingPid: other.pid });
+    writeFileSync(cfg.paths.recordingState, state);
+
+    expect(await new MeetingRecorder(cfg).finalizeOrphans()).toBeNull();
+
+    expect(readFileSync(cfg.paths.recordingState, "utf8")).toBe(state);
+    expect(existsSync(capture)).toBe(true);
+  } finally {
+    other.kill();
+  }
+});
+
+test("a failed sweep finalize releases its stoppingPid claim; start() then refuses and leaves the state untouched", async () => {
+  const name = "meeting-2026-12-04_09-00-00";
+  const capture = join(cfg.paths.partialDir, `${name}.oa.wav`);
+  writeFileSync(capture, "not audio"); // untranscodable → finalize "failed"
+  writeFileSync(cfg.paths.recordingState, JSON.stringify({ backend: "ownscribe", base: name, startedAt: Date.now(), parts: [{ pid: 2 ** 22 + 1, file: capture }] }));
+
+  const rec = new MeetingRecorder(cfg);
+  await rec.finalizeOrphans();
+  const kept = readFileSync(cfg.paths.recordingState, "utf8");
+  expect(JSON.parse(kept).stoppingPid).toBeUndefined();
+
+  const res = await rec.start();
+
+  expect(res.ok).toBe(false);
+  expect(res.message).toContain("could not be finalized");
+  expect(readFileSync(cfg.paths.recordingState, "utf8")).toBe(kept);
+  expect(existsSync(capture)).toBe(true);
+});
