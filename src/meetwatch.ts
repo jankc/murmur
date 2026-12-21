@@ -105,6 +105,7 @@ export class MeetingWatcher {
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private lastStopAt = 0;
   private autoStop: AutoStopState = { armed: false, misses: 0 }; // mur004 countdown state
+  private wasRecording = false; // last isRecording() read, to catch a stop made by the CLI/menubar (see noteRecording)
   private stopping = false; // an auto-stop is awaiting recorder.stop() (which blocks through finalize)
   private readonly executeCmd: string;
 
@@ -131,9 +132,21 @@ export class MeetingWatcher {
   }
 
   /** Tell the watcher a recording just stopped, so the cooldown suppresses an immediate re-nudge.
-   *  Called by the daemon's control API on /record/stop. */
+   *  Called by noteRecording() when it sees a recording end, and by the control API on /record/stop. */
   markRecordingStopped(): void {
     this.lastStopAt = Date.now();
+  }
+
+  /** `murmur record`/`stop` run in the CLI process, not the daemon, so nothing tells the watcher a
+   *  recording ended; notice it from the periodic isRecording() read instead. Start the cooldown and
+   *  drop the detected-meeting flag. Not for an auto-stop in flight: that path deliberately skips the
+   *  cooldown (back-to-back calls) and clears the flag itself. */
+  private noteRecording(recording: boolean): void {
+    if (this.wasRecording && !recording && !this.stopping) {
+      this.markRecordingStopped();
+      void clearMeetingDetected(this.cfg).catch(() => {});
+    }
+    this.wasRecording = recording;
   }
 
   /** Respawn the sensor on unexpected exit, with bounded backoff — a dead sensor must never crash
@@ -183,8 +196,10 @@ export class MeetingWatcher {
   }
 
   private onEdge(edge: MicEdge): void {
-    if (edge.kind === "owners") { // periodic report: auto-stop only — never reaches the mic on/off + nudge logic
-      if (this.cfg.autorecord.stopAfterSeconds > 0) this.onOwners(edge.owners);
+    if (edge.kind === "owners") { // periodic report: recording-end tracking + auto-stop — never reaches the mic on/off + nudge logic
+      const recording = this.recorder.isRecording();
+      this.noteRecording(recording);
+      if (this.cfg.autorecord.stopAfterSeconds > 0) this.onOwners(edge.owners, recording);
       return;
     }
     if (edge.kind === "off") {
@@ -206,12 +221,12 @@ export class MeetingWatcher {
     this.debounceTimer = setTimeout(() => this.maybeNudge(), this.cfg.autorecord.debounceSeconds * 1000);
   }
 
-  private onOwners(owners: string[]): void {
+  private onOwners(owners: string[], recording: boolean): void {
     if (this.stopping) return; // a previous auto-stop is still finalizing
     const meetingOwner = owners.some((o) => matchesApp(o, this.cfg.autorecord.apps));
     const wasArmed = this.autoStop.armed;
     const step = autoStopStep(this.autoStop, {
-      recording: this.recorder.isRecording(),
+      recording,
       meetingOwner,
       stopAfter: this.cfg.autorecord.stopAfterSeconds,
     });
@@ -237,6 +252,7 @@ export class MeetingWatcher {
       log.warn("meetwatch", `auto-stop failed: ${String(err)}`);
     } finally {
       this.stopping = false;
+      this.wasRecording = false; // the stop is accounted for — don't read its tail as a CLI stop
     }
   }
 

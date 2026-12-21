@@ -1,6 +1,6 @@
 // Renders the SwiftBar menubar block from on-disk state (recording pid, queue, pause),
-// so it works whether or not the daemon is running. Menu actions invoke the murmur CLI
-// itself (`bun run cli.ts <cmd>`), which routes to the daemon when up, else acts directly.
+// so it works whether or not the daemon is running. Menu actions invoke the murmur CLI itself
+// (`bun run cli.ts <cmd>`): record/stop always act directly in that process; pause/resume go to the daemon when up.
 import type { Config } from "./config.ts";
 import { offlineSnapshot } from "./status.ts";
 

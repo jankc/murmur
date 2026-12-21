@@ -2,6 +2,9 @@
 // against the allow/ignore lists, and the non-timing nudge guards. No subprocess/notify — these are
 // the decision functions the MeetingWatcher orchestrates.
 import { test, expect, describe } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { parseWatchLine, isMeetingEdge, shouldNudge, isHealthyRun, autoStopStep, MeetingWatcher, type AutoStopState } from "./meetwatch.ts";
 import type { Config } from "./config.ts";
 import type { Recorder } from "./recorder.ts";
@@ -195,5 +198,48 @@ describe("MeetingWatcher owners lines", () => {
     for (let i = 0; i < 50; i++) w.onEdge(none);
     expect(stops.length).toBe(0);
     expect(w.autoStop).toEqual({ armed: false, misses: 0 });
+  });
+});
+
+describe("MeetingWatcher recording-end detection (stop made by the CLI/menubar)", () => {
+  const mk = (stopAfterSeconds: number) => {
+    const dir = mkdtempSync(join(tmpdir(), "murmur-meetwatch-"));
+    const meetingFile = join(dir, "meeting.json");
+    writeFileSync(meetingFile, JSON.stringify({ active: true, detectedAt: Date.now() }));
+    const rec = { on: true };
+    const recorder = { isRecording: () => rec.on, stop: async () => { rec.on = false; return { ok: false, message: "test" }; } } as unknown as Recorder;
+    const cfg = { repoDir: "/x", paths: { meetingFile }, autorecord: { apps: ALLOW, ignoreApps: [], debounceSeconds: 4, cooldownSeconds: 30, stopAfterSeconds } } as unknown as Config;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return { w: new MeetingWatcher(cfg, recorder) as any, rec, meetingFile, dir };
+  };
+  const teams = { kind: "owners", owners: ["com.microsoft.teams2.modulehost"] } as const;
+  const none = { kind: "owners", owners: [] } as const;
+
+  test("a recording that ends outside the daemon starts the cooldown and clears the detected-meeting flag", async () => {
+    const { w, rec, meetingFile, dir } = mk(0);
+    w.onEdge(none); // still recording
+    expect(w.lastStopAt).toBe(0);
+    rec.on = false; // `murmur stop` in the CLI process
+    w.onEdge(none);
+    expect(w.lastStopAt).toBeGreaterThan(0);
+    await Bun.sleep(20);
+    expect(JSON.parse(readFileSync(meetingFile, "utf8")).active).toBe(false);
+    const stamped = w.lastStopAt;
+    w.onEdge(none); // already idle: no repeated transition
+    expect(w.lastStopAt).toBe(stamped);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("an auto-stop does not trigger the cooldown, even when the recording ends before its stop() returns", async () => {
+    const { w, rec, dir } = mk(2);
+    w.onEdge(teams);
+    w.onEdge(none);
+    w.onEdge(none); // 2nd empty report → auto-stop; recorder.stop() flips isRecording() to false
+    w.onEdge(none); // observed mid-finalize (stopping)
+    await Bun.sleep(5);
+    w.onEdge(none); // after the stop settled
+    expect(rec.on).toBe(false);
+    expect(w.lastStopAt).toBe(0);
+    rmSync(dir, { recursive: true, force: true });
   });
 });
