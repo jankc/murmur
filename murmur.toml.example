@@ -1,6 +1,5 @@
 # murmur configuration — the single source of truth. Copy to murmur.toml (gitignored) and edit.
-# Only meetings_base + [summary].model are required; every other key shown is its default,
-# commented out. Uncomment and change what you need.
+# Every key is optional; commented-out keys show their defaults. Uncomment and change what you need.
 #
 # Paths may start with "~/" (expanded to your home). No other shell expansion is done (no $PWD,
 # no $VAR) — write absolute paths elsewhere.

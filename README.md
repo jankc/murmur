@@ -48,7 +48,7 @@ Set up audio capture (see [Recording backends](#recording-backends) for the trad
 
 ## Configure
 
-`murmur.toml` (gitignored; copy `murmur.toml.example`) is the single config file — both daemon settings and `murmur import` sources. Only `meetings_base` + `[summary].model` are required:
+`murmur.toml` (gitignored; copy `murmur.toml.example`) is the single config file — both daemon settings and `murmur import` sources. Every key is optional; a typical setup:
 ```toml
 meetings_base = "~/Recordings/Meetings"
 
