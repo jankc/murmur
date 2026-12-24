@@ -90,6 +90,18 @@ murmur daemon <sub>          # run | start | stop | restart | install — manage
 
 **Add context for a better summary.** `record`, `process`, `reprocess`, `transcribe`, and `summarize` accept `--context`/`-c` to attach free-form notes the transcript can't convey — who each `SPEAKER_NN` is, the meeting topic, project acronyms. One flag, three input methods by value: `--context "SPEAKER_00 = Petr; téma: AI governance"` (inline), `--context @notes.md` (read a file), or `--context -` (read stdin until EOF; on a terminal it prompts so you can type it, then Ctrl-D). The text is stored **per recording** as `<base>/context.md`, so a later `summarize`/`reprocess` reuses it with no flag (re-supplying `--context` replaces it), and it's injected **into the summary prompt only** — never into transcription or the triage that picks the summary type/language.
 
+**Domain glossaries (optional).** To get names and acronyms spelled correctly without repeating them per recording, keep one Markdown file per domain in `<meetings_base>/glossary/`; the file name without `.md` is the domain name (`none.md` is reserved). For example `glossary/Acme.md`:
+
+```markdown
+Schůzky ve firmě Acme.
+
+- **Zdeňka** — vede projekt Kolibřík
+- **Kolibřík** — interní fakturační portál; přepis např. „Kolibr“
+- **QXR** — měsíční uzávěrka; přepis např. „kvikser“
+```
+
+The same triage call that picks the summary type reads all the glossaries and chooses the domain whose people, projects or terms actually occur in the recording, or none when unsure (it sees only the start of the transcript, about the first 6000 characters). From the chosen glossary, only the `- ` entries whose correct form (`**bold**`) or listed garbled form (in quotes, `„…“` or `"…"`) occurs in the transcript are added to the summary prompt, so the model can't bring in names nobody said; headings and prose only help the triage. It affects the summary, never the transcript. Because every glossary goes into each triage call, keep them short.
+
 Each recording's outputs land inside its own folder (`<base>/transcript.txt`, `<base>/summary.md`) alongside the audio, wherever that folder currently sits in the lifecycle. `process`/`pause`/`resume`/`status` use the daemon when it's running, and act directly when it isn't; `record`/`stop` always run in the CLI process itself (the capture is detached, so it outlives the command) — the daemon notices a recording ending from its state; `transcribe`/`summarize` always run inline. A recording's **location is its state** — processing always runs and overwrites prior outputs, so **to reprocess a recording run `murmur reprocess <name>`** (it resolves the recording wherever it sits — `inbox/`, `failed/`, or `processed/`); `murmur retry-failed` re-runs everything in `recordings/failed/`.
 
 ## The daemon (automatic processing)
