@@ -128,27 +128,27 @@ describe("wordCount", () => {
 
 describe("parseTriage", () => {
   test("accepts a valid type + language", () => {
-    expect(parseTriage('{"type":"lecture","language":"en"}')).toEqual({ type: "lecture", language: "en" });
-    expect(parseTriage('{"type":"dictation","language":"cs"}')).toEqual({ type: "dictation", language: "cs" });
+    expect(parseTriage('{"type":"lecture","language":"en"}')).toEqual({ type: "lecture", language: "en", domain: null });
+    expect(parseTriage('{"type":"dictation","language":"cs"}')).toEqual({ type: "dictation", language: "cs", domain: null });
   });
 
   test("extracts JSON from a ```json code fence (gemma *-mlx wraps it)", () => {
-    expect(parseTriage('```json\n{"type": "lecture", "language": "en"}\n```')).toEqual({ type: "lecture", language: "en" });
-    expect(parseTriage('Here you go:\n{"type":"summary","language":"cs"} hope that helps')).toEqual({ type: "summary", language: "cs" });
+    expect(parseTriage('```json\n{"type": "lecture", "language": "en"}\n```')).toEqual({ type: "lecture", language: "en", domain: null });
+    expect(parseTriage('Here you go:\n{"type":"summary","language":"cs"} hope that helps')).toEqual({ type: "summary", language: "cs", domain: null });
   });
 
   test("an unknown type falls back to summary (the safe default)", () => {
-    expect(parseTriage('{"type":"podcast","language":"cs"}')).toEqual({ type: "summary", language: "cs" });
+    expect(parseTriage('{"type":"podcast","language":"cs"}')).toEqual({ type: "summary", language: "cs", domain: null });
   });
 
   test("any language other than en is treated as cs", () => {
-    expect(parseTriage('{"type":"list","language":"de"}')).toEqual({ type: "list", language: "cs" });
-    expect(parseTriage('{"type":"journal"}')).toEqual({ type: "journal", language: "cs" });
+    expect(parseTriage('{"type":"list","language":"de"}')).toEqual({ type: "list", language: "cs", domain: null });
+    expect(parseTriage('{"type":"journal"}')).toEqual({ type: "journal", language: "cs", domain: null });
   });
 
   test("garbage or non-JSON falls back to {summary, cs}", () => {
-    expect(parseTriage("not json at all")).toEqual({ type: "summary", language: "cs" });
-    expect(parseTriage("")).toEqual({ type: "summary", language: "cs" });
+    expect(parseTriage("not json at all")).toEqual({ type: "summary", language: "cs", domain: null });
+    expect(parseTriage("")).toEqual({ type: "summary", language: "cs", domain: null });
   });
 });
 
